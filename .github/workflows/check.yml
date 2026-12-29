@@ -23,3 +23,5 @@ jobs:
       - run: python -m unittest discover -s bench/m7
       - run: python -m unittest discover -s bench/m8
       - run: python -m unittest discover -s bench/m9
+      - run: python -m unittest discover -s bench/m10
+      - run: cargo test --locked -p pr-init --features profile-builds

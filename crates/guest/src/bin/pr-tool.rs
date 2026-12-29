@@ -5,6 +5,37 @@ fn main() -> std::io::Result<()> {
     use std::{env, fs, io, process, thread, time::Duration};
     let mut args = env::args().skip(1);
     let op = args.next().unwrap();
+    if cfg!(feature = "profile-builds") && matches!(op.as_str(), "Gcc" | "Link") {
+        let bin = if op == "Gcc" {
+            "/usr/bin/gcc"
+        } else {
+            "/usr/bin/ld"
+        };
+        let start = std::time::Instant::now();
+        let status = process::Command::new(bin).args(args).status()?;
+        let elapsed_us = start.elapsed().as_micros() as u64;
+        if !status.success() {
+            process::exit(status.code().unwrap_or(1));
+        }
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: getrusage fills the entire output on success. This fresh
+        // wrapper waits for exactly one compiler or linker process tree.
+        let usage = unsafe {
+            if libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            usage.assume_init()
+        };
+        let micros = |t: libc::timeval| t.tv_sec * 1_000_000 + t.tv_usec;
+        println!(
+            "{}",
+            serde_json::json!({
+                "phase":op,"elapsed_us":elapsed_us, "user_us":micros(usage.ru_utime),
+                "system_us":micros(usage.ru_stime),"minor":usage.ru_minflt,"major":usage.ru_majflt
+            })
+        );
+        return Ok(());
+    }
     let value = args.next().unwrap().parse::<u32>().unwrap();
     let run = |program: &str, args: &[&str]| Err(process::Command::new(program).args(args).exec());
     match op.as_str() {

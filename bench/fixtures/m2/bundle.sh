@@ -8,6 +8,9 @@ if [[ ${PAGEROOST_M3:-0} == 1 ]]; then
     truncate -s 1088M "$root/fixture/cache"
 fi
 cp bench/fixtures/m2/{Makefile,main.c} "$root/fixture"
+if [[ ${PAGEROOST_M10:-0} == 1 ]]; then
+    sed -i -e 's|/usr/bin/gcc |/sbin/pr-tool Gcc |' -e 's|/usr/bin/ld |/sbin/pr-tool Link |' "$root/fixture/Makefile"
+fi
 cp -L "$(gcc -print-file-name=crt1.o)" "$root/fixture/crt1.o"
 for bin in /usr/bin/{gcc,as,ld,make,grep} "$(gcc -print-prog-name=cc1)"; do
     install -D -m755 "$bin" "$root$bin"

@@ -8,7 +8,9 @@ if [[ ${1:-} != --root-only ]]; then
     bash guest/kernel/build.sh
 fi
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-cargo build --locked --release --target x86_64-unknown-linux-musl -p pr-init --bins
+features=()
+if [[ ${PAGEROOST_M10:-0} == 1 ]]; then features=(--features profile-builds); fi
+cargo build --locked --release --target x86_64-unknown-linux-musl -p pr-init --bins "${features[@]}"
 root=$(mktemp -d "$cache/root.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{sbin,dev,etc,proc,sys,run,work}

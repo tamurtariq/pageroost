@@ -50,6 +50,7 @@ pub struct Config {
     pub spread_vcpus: bool,
     pub allow_siblings: bool,
     pub adaptive_cpu: bool,
+    pub isolate_cold_start: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -75,6 +76,7 @@ impl Config {
             spread_vcpus: false,
             allow_siblings: false,
             adaptive_cpu: false,
+            isolate_cold_start: false,
         })
     }
 }
@@ -348,7 +350,7 @@ impl<'a> Actor<'a> {
         let cpu = match (&mut self.cpu, cpu_before) {
             (Some(cpu), Some(before)) if result.state == "exited" && result.exit == Some(0) => {
                 let start = ns();
-                let mut event = cpu.observe(before, result.elapsed_us)?;
+                let mut event = cpu.observe(before, result.id, result.elapsed_us)?;
                 event["start_ns"] = start.into();
                 event["end_ns"] = ns().into();
                 Some(event)

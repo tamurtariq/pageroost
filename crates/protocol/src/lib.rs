@@ -42,6 +42,9 @@ pub enum Action {
         epoch: u64,
     },
     Status,
+    Profiles {
+        after: u64,
+    },
     Worker {
         enabled: bool,
     },

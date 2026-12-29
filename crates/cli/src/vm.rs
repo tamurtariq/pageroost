@@ -117,6 +117,9 @@ enum Action {
         /// Start on a core's SMT siblings and relax affinity under build pressure.
         #[arg(long, env = "PAGEROOST_ADAPTIVE_CPU", conflicts_with_all = ["spread_vcpus", "allow_siblings"])]
         adaptive_cpu: bool,
+        /// Exclude the first successful build from adaptive CPU feedback.
+        #[arg(long, env = "PAGEROOST_ISOLATE_COLD_START", requires = "adaptive_cpu")]
+        isolate_cold_start: bool,
         /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
         #[arg(long)]
         max_balloon_mib: Option<u64>,
@@ -418,12 +421,14 @@ fn boot(
             Some(crate::placement::Adaptive::new(
                 pid,
                 placement.as_ref().context("missing initial placement")?,
+                config.isolate_cold_start,
             )?);
     }
     println!(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
             "adaptive_cpu": config.adaptive_cpu,
+            "isolate_cold_start": config.isolate_cold_start,
             "persistent_vsock": config.persistent,
             "placement": placement,
             "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
@@ -594,6 +599,7 @@ pub fn run() -> Result<()> {
             spread_vcpus,
             allow_siblings,
             adaptive_cpu,
+            isolate_cold_start,
             max_balloon_mib,
             idle_ms,
         } => {
@@ -617,6 +623,7 @@ pub fn run() -> Result<()> {
                 "adaptive CPU placement needs a supervisor policy"
             );
             config.adaptive_cpu = adaptive_cpu;
+            config.isolate_cold_start = isolate_cold_start;
             session(
                 &cache,
                 true,

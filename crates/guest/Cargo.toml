@@ -10,3 +10,8 @@ default-run = "pr-init"
 pr-protocol = { path = "../protocol" }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+profile-builds = []

@@ -30,7 +30,7 @@ def validate(meta):
     return hashes["image-id"]
 
 
-def replay(events, measured):
+def replay(events, measured, *, isolate=False):
     """Replay every successful build, including the cold warmup build."""
     wide, streak, last = False, 0, 0
     switches, used = [], set()
@@ -52,6 +52,10 @@ def replay(events, measured):
             counts["wide_builds"] += int(wide)
         else:
             require(ident == 2 and not used, "unexpected unmeasured build")
+            if isolate:
+                require(x["reason"] == "cold_start" and x["wide"] is False,
+                        "cold build trained the controller")
+                continue
         reason = "hold"
         if wide:
             healthy = x["elapsed_us"] <= 48000 and x["wait_ns"] <= 500000
@@ -90,7 +94,7 @@ def check_masks(snaps, tid, home, full, switches):
         require(snap["allowed"] in valid, "unexplained CPU mask")
 
 
-def adaptive(path, topology, boots, samples):
+def adaptive(path, topology, boots, samples, *, isolate=False):
     cpus = placement(topology)
     full = sorted(cpus)
     totals, tids = {}, set()
@@ -107,7 +111,7 @@ def adaptive(path, topology, boots, samples):
         builds = [x for x in lines(path/f"{slot}.jsonl") if x["step"]["tool"] == "build"]
         measured = {x["result"]["id"]:x["result"]["elapsed_us"] for x in builds}
         events = lines(path/f"{slot}-policy.jsonl")
-        counts, switches = replay(events, measured)
+        counts, switches = replay(events, measured, isolate=isolate)
         by_id = {e["action"]["id"]:e["cpu"] for e in events if e.get("cpu")}
         late = [by_id[b["result"]["id"]] for b in builds if b["latency_ms"] > BUDGET]
         counts.update(late_wide=sum(x["was_wide"] for x in late),

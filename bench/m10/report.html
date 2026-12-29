@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PageRoost · M10 guest profiles</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5f1;color:#132e30;font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:44px 24px}
+header,.row,nav,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+nav,.legend{justify-content:flex-start;gap:6px}
+small,footer,p{color:#4d6363}small,.kicker,th{font:600 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}
+h1,h2,p{margin:0 0 12px}h1{font:normal clamp(36px,6vw,62px)/1.05 Georgia,serif;letter-spacing:-.04em;margin:28px 0 14px}
+h2{font-size:20px;letter-spacing:-.03em}p{max-width:82ch}
+section{border-top:1px solid #bfccc8;margin-top:28px;padding-top:24px}
+button{font:inherit;font-size:14px;background:transparent;color:inherit;border:1px solid #b5c3c2;border-radius:6px;padding:7px 14px;cursor:pointer}
+button[aria-pressed=true]{color:white;background:#124e4b;border-color:#124e4b}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px;margin:18px 0}
+article{background:white;padding:18px;border:1px solid #dbe2de;border-radius:10px}
+strong{display:block;font-size:32px;letter-spacing:-.05em;font-weight:600}
+.scroller{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;padding:12px 10px;border-bottom:1px solid #dbe2de}
+td:first-child,th:first-child{text-align:left}tr:first-child td{background:#e0eeea;font-weight:600}
+.legend span{margin-right:14px;font-size:13px}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px}
+.track{display:flex;align-items:center;margin:14px 0;gap:14px;font-size:14px}
+.track label{width:64px}.track b{width:86px;text-align:right}.bar{flex:1;display:flex;background:#e2e6e1;height:25px;border-radius:4px;overflow:hidden}
+.wave{display:flex;align-items:end;gap:2px;height:72px;flex:1;border-bottom:1px solid #94aba5}
+.wave button{flex:1;padding:0;border:none;background:#b4cbc7;position:relative;border-radius:2px 2px 0 0}
+.wave button:nth-child(8n+1){margin-left:1.2%}
+.wave button:focus,.wave button:hover{outline:2px solid #a05b1b}
+.wave i{position:absolute;bottom:0;left:0;right:0;background:#15635d}
+#point{min-height:3em;background:#e0eeea;padding:12px;max-width:none}
+@media(max-width:540px){main{padding:28px 12px}.track{gap:5px;font-size:12px}.track label{width:45px}.track b{width:56px}.wave{gap:1px}}
+footer{font-size:14px;margin-top:26px}a{color:#095f58}#note{margin-top:14px}nav{padding-bottom:10px}
+</style>
+<main>
+<header><span class="kicker">PageRoost &nbsp; / &nbsp; M10</span><small>WSL2 · Firecracker · 8 GiB fleet limit</small></header>
+<h1>Where build time goes</h1>
+<p>Each session starts with one full build. Only incremental builds count toward the latency comparison. All four supervisors use the same instrumented guest.</p>
+<section>
+<div class="row"><h2>Concurrent sessions</h2><nav id="levels" aria-label="Session count"></nav></div>
+<div id="cards" class="cards" aria-live="polite"></div>
+<div class="scroller"><table><thead><tr><th>Supervisor</th><th>Mean MiB</th><th>Idle MiB</th><th>p99 ms</th><th>Guest p99 ms</th><th>Wake p99 ms</th><th>Builds</th></tr></thead><tbody id="arms"></tbody></table></div>
+<p id="note"></p>
+</section>
+<section>
+<h2>Did sessions slow down together?</h2>
+<p>Each column represents one scheduled build across all guests. The four groups of eight columns follow the four workload cycles. Select a column to inspect its timings and page faults.</p>
+<div class="legend"><span><i style="background:#15635d"></i>Median</span><span><i style="background:#b4cbc7"></i>Maximum</span><span id="scale"></span></div>
+<div id="waves"></div>
+<p id="point" aria-live="polite"></p>
+</section>
+<section>
+<div class="row"><h2>Time per build</h2><nav id="groups" aria-label="Build group"></nav></div>
+<p id="scope"></p>
+<div class="legend" id="legend"></div>
+<div id="bars"></div>
+<div class="scroller"><table><thead><tr><th>Supervisor</th><th>Builds</th><th>GCC ms</th><th>Link ms</th><th>Minor faults</th><th>Major faults</th><th>Read KiB</th><th>Write KiB</th></tr></thead><tbody id="phases"></tbody></table></div>
+</section>
+<footer>
+<p>Times in the chart and phase table are arithmetic means over the same builds. Faults cover GCC and linker process trees. Guest device counters include any background I/O during the build. Buffered writes can complete later.</p>
+<p id="details"></p>
+<a href="builds.csv">Build records</a> · <a href="cohorts.csv">Concurrent groups</a> · <a href="comparisons.csv">Paired differences</a> · <a href="profiles.csv">Phase summaries</a> · <a href="summary.json">Run metadata</a>
+</footer>
+</main>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const names={m10:"M10",m9:"M9",m8:"M8",native:"Native"};
+const levels=[...new Set(data.trials.map(r=>r.sessions))].sort((a,b)=>a-b);
+let n=levels.at(-1),group="tail";
+const groups={cold:"Cold",incremental:"Incremental",wake:"After idle",steady:"Steady",tail:"p99 tail"};
+const scopes={cold:"First full build per guest, including two GCC invocations. Guest time only.",
+incremental:"All scheduled builds after warmup, including the first build after each idle period.",
+wake:"First scheduled build after each declared wait, including time to restore guest capacity.",
+steady:"Subsequent incremental builds in each cycle.",
+tail:"Builds at or above each supervisor’s own scheduled p99. Small samples can change sharply between runs."};
+const fixed=(v,d=1)=>v.toFixed(d);
+const cells=values=>"<tr>"+values.map(v=>"<td>"+v+"</td>").join("")+"</tr>";
+function tabs(id,options,current,change){
+  el(id).replaceChildren();
+  for(const [key,name] of Object.entries(options)){
+    const b=document.createElement("button");
+    b.textContent=name;
+    b.setAttribute("aria-pressed", String(key===String(current)));
+    b.onclick=()=>{change(key);render()};
+    el(id).append(b);
+  }
+}
+function waves(){
+  const rows=data.cohorts.filter(r=>r.sessions===n);
+  const limit=Math.ceil(Math.max(...rows.map(r=>r.max_ms))/25)*25;
+  el("scale").textContent="All rows 0–"+limit+" ms";
+  const summary=r=>names[r.label]+" · build "+r.ordinal+" · scheduled "+fixed(r.first_ms/1000,2)+"–"+fixed(r.last_ms/1000,2)+" s · median "+fixed(r.median_ms)+" ms · slowest "+r.slow_slot+" at "+fixed(r.max_ms)+" ms · "+r.major_builds+"/"+n+" builds with major faults";
+  el("waves").replaceChildren();
+  for(const label of Object.keys(names)){
+    const track=document.createElement("div");
+    track.className="track";
+    track.innerHTML='<label>'+names[label]+'</label><div class="wave"></div>';
+    for(const r of rows.filter(x=>x.label===label)){
+      const b=document.createElement("button");
+      b.style.height=100*r.max_ms/limit+"%";
+      b.innerHTML='<i style="height:'+100*r.median_ms/r.max_ms+'%"></i>';
+      b.title=summary(r);
+      b.setAttribute("aria-label",b.title);
+      b.onfocus=b.onclick=b.onmouseenter=()=>el("point").textContent=b.title;
+      track.lastChild.append(b);
+    }
+    el("waves").append(track);
+  }
+  el("point").textContent=summary(rows.filter(r=>r.label==="m10").sort((a,b)=>b.max_ms-a.max_ms)[0]);
+}
+function render(){
+  waves();
+  tabs("levels",Object.fromEntries(levels.map(i=>[i,i])),n,key=>n=Number(key));
+  tabs("groups",groups,group,key=>group=key);
+  const trials=Object.keys(names).map(label=>data.trials.find(r=>r.label===label&&r.sessions===n));
+  const [a,b]=trials;
+  const pair=data.comparisons.find(r=>r.sessions===n&&r.control==="native");
+  const delta=pair.p99_delta_pct;
+  const cards=[["M10 memory",fixed(a.mean_mib,0)+" MiB"],["Saved vs native",fixed(pair.saved_pct,2)+"%"],
+               ["M10 build p99",fixed(a.p99_ms)+" ms"],["p99 vs native",(delta>0?"+":"")+fixed(delta)+"%"]];
+  el("cards").innerHTML=cards.map(([key,v])=>"<article><small>"+key+"</small><strong>"+v+"</strong></article>").join("");
+  el("arms").innerHTML=trials.map(r=>cells([names[r.label],fixed(r.mean_mib),fixed(r.idle_mib),fixed(r.p99_ms),fixed(r.guest_p99_ms),fixed(r.wake_p99_ms),r.builds])).join("");
+  el("note").textContent="Cold builds widened affinity in "+b.warm_widen+" of "+n+" M9 sessions and "+a.warm_widen+" M10 sessions. Wide affinity was active for "+b.wide_builds+" M9 and "+a.wide_builds+" M10 incremental builds.";
+  el("scope").textContent=scopes[group];
+  const rows=trials.map(r=>data.profiles.find(p=>p.sessions===n&&p.label===r.label&&p.group===group));
+  const parts=[["gcc","GCC","#14665c"],["link","Linker","#57aaa3"],["guest_other","Other guest","#e5ad4c"],["outside","Outside guest timer","#7b7798"]].slice(0,group==="cold"?3:4);
+  el("legend").innerHTML=parts.map(([,name,color])=>'<span><i style="background:'+color+'"></i>'+name+'</span>').join("");
+  const total=r=>r.mean_latency_ms??r.mean_guest_ms;
+  const scale=Math.max(...rows.map(total));
+  el("bars").innerHTML=rows.map(r=>{
+    const segments=parts.map(([k,name,color])=>{
+      const ms=r["mean_"+k+"_ms"];
+      return '<div title="'+name+' '+fixed(ms,2)+' ms" style="width:'+100*ms/scale+'%;background:'+color+'"></div>';
+    }).join("");
+    return '<div class="track"><label>'+names[r.label]+'</label><div class="bar">'+segments+'</div><b>'+fixed(total(r))+' ms</b></div>';
+  }).join("");
+  el("phases").innerHTML=rows.map(r=>cells([names[r.label],r.builds,fixed(r.mean_gcc_ms),fixed(r.mean_link_ms),fixed(r.mean_minor),fixed(r.mean_major,2),fixed(r.mean_root_read_kib+r.mean_work_read_kib),fixed(r.mean_work_write_kib)])).join("");
+  el("details").textContent="One matched block per session count. "+data.failures.length+" failed attempts excluded. "+data.meta.cpu+" · "+data.meta.kernel;
+}
+render();
+</script>
+</html>

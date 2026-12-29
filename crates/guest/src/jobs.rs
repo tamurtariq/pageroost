@@ -13,12 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod profile;
+
 const GROUP: &str = "/sys/fs/cgroup/tools";
 const OUTPUT: usize = 4096;
 const CACHE: usize = 32;
 
 #[derive(Default)]
 struct State {
+    profiles: VecDeque<profile::Build>,
     latest: u64,
     active: Option<u64>,
     cancel: bool,
@@ -133,6 +136,14 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
             };
             reply(s, boot, 0, if change.is_ok() { "ok" } else { "error" })
         }
+        Action::Profiles { after } => {
+            if !cfg!(feature = "profile-builds") {
+                return reply(s, boot, 0, "unsupported");
+            }
+            let mut out = reply(s, boot, 0, "ok");
+            out.stdout = profile::page(&s.profiles, after);
+            out
+        }
         Action::Status => reply(s, boot, 0, "ok"),
         Action::WaitBegin { epoch } => {
             if s.active.is_some() || epoch <= s.last_epoch {
@@ -181,6 +192,8 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
             s.cancel = false;
             drop(guard);
             let start = Instant::now();
+            let before = (cfg!(feature = "profile-builds") && tool == pr_protocol::Tool::Build)
+                .then(profile::snapshot);
             let result = execute(tool, value, Duration::from_millis(timeout_ms.into()), start);
             let mut guard = STATE.lock().unwrap();
             let s = guard.as_mut().unwrap();
@@ -197,7 +210,14 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
                 }
                 Err(e) => out.stderr = e.to_string(),
             }
-            out.elapsed_us = start.elapsed().as_micros() as u64;
+            if let Some(before) = before
+                && out.state == "exited"
+                && out.exit == Some(0)
+            {
+                profile::record(&mut s.profiles, &mut out, before, start);
+            } else {
+                out.elapsed_us = start.elapsed().as_micros() as u64;
+            }
             if s.history.len() == CACHE {
                 s.history.pop_front();
             }

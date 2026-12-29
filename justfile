@@ -9,6 +9,11 @@ check:
     python3 -m unittest discover -s bench/m7
     python3 -m unittest discover -s bench/m8
     python3 -m unittest discover -s bench/m9
+    python3 -m unittest discover -s bench/m10
+    cargo test --locked -p pr-init --features profile-builds
+
+m10-guest:
+    bash scripts/m10-build.sh
 
 m7-guest:
     bash scripts/m7-build.sh
