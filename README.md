@@ -1,8 +1,10 @@
 # PageRoost
 
-**M6 · Latency-aware memory reclamation**
+**M7 · Persistent vsock for sustained workloads**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M7 WSL2 pilot](docs/m7.md) completed 2,496 measured builds across nine fleets. M7 used **18 supervisor streams** across 4, 6 and 8 sessions, compared with 5,367 connections for the M6 control. Both finished without retries. At eight sessions M7 saved **6.43%** mean memory versus native reporting and recorded **98.4 ms p99**, versus 99.0 ms for M6 and 120.1 ms for native. M7 missed the fixed 62.3 ms density threshold at every level. Persistent transport remains opt-in with `--persistent-vsock` on an M7 guest.
 
 The [M6 pulse policy](docs/m6.md) restores capacity as soon as the balloon settles. Select `--policy pulse` for an 832 MiB cap after three seconds of declared idle. The final eight-session check saved **5.46%** over native reporting with **68.2 ms build p99** versus 73.1 ms for native. The initial eight-session pair missed the relative latency target and the longer comparison was interrupted. Neither policy cleared M5's fixed 62.3 ms density threshold in the final check. Native reporting remains the default.
 

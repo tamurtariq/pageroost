@@ -87,13 +87,48 @@ fn respond(mut conn: File) -> io::Result<bool> {
             )
         })?;
     }
-    let req = match receive::<Wire>(&mut conn)? {
+    let first = receive::<Wire>(&mut conn)?;
+    let session = matches!(&first, Wire::Control(req) if req.op == Op::Session);
+    if handle(&mut conn, first)? {
+        return Ok(true);
+    }
+    if session {
+        loop {
+            // Reserve one of the eight worker slots only while the peer is
+            // active. Keep the shorter socket timeout for incomplete frames.
+            let mut fd = libc::pollfd {
+                fd: conn.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live file descriptor and a writable pollfd.
+            let ready = unsafe { libc::poll(&mut fd, 1, 30_000) };
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if checked(ready)? == 0 || fd.revents & libc::POLLIN == 0 {
+                return Ok(false);
+            }
+            let next = receive::<Wire>(&mut conn)?;
+            if matches!(&next, Wire::Control(r) if matches!(r.op, Op::Hello | Op::Session)) {
+                return Err(io::Error::other("unexpected handshake on open session"));
+            }
+            if handle(&mut conn, next)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn handle(conn: &mut File, frame: Wire) -> io::Result<bool> {
+    let req = match frame {
         Wire::Work(job) => {
             if *STOPPING.lock().unwrap() {
                 return Ok(false);
             }
             let out = crate::jobs::dispatch(job, &text("/proc/sys/kernel/random/boot_id")?);
-            send(&mut conn, &out)?;
+            send(conn, &out)?;
             return Ok(false);
         }
         Wire::Control(req) => req,
@@ -144,10 +179,10 @@ fn respond(mut conn: File) -> io::Result<bool> {
         if LIVE.load(Ordering::SeqCst) != 1 || crate::jobs::busy() {
             return Err(io::Error::other("guest busy"));
         }
-        send(&mut conn, &reply)?;
+        send(conn, &reply)?;
         *stopping = true;
     } else {
-        send(&mut conn, &reply)?;
+        send(conn, &reply)?;
     }
     Ok(req.op == Op::Shutdown)
 }

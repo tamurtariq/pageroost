@@ -1,0 +1,4 @@
+sessions,density_budget_ms,m7_complete,m7_density_pass,m7_mean_mib,m7_p99_ms,m7_builds,native_complete,native_density_pass,native_mean_mib,native_p99_ms,native_builds,m6_complete,m6_density_pass,m6_mean_mib,m6_p99_ms,m6_builds,native_saved_mib,native_saved_pct,native_p99_delta_pct,relative_limit_ms,latency_ok,m6_saved_mib,m6_saved_pct,m6_p99_delta_pct,memory_at_or_below_m6,m6_saved_vs_native_pct
+4,62.2611,True,False,3430.4022,67.3138,128,True,True,3637.588,48.2804,128,True,False,3428.8246,68.453,128,207.1858,5.6957,39.4228,53.1084,False,-1.5776,-0.046,-1.6643,False,5.7391
+6,62.2611,True,False,5525.2621,130.7069,192,True,False,5971.0576,194.852,192,True,True,5541.3814,61.8537,192,445.7955,7.4659,-32.9199,214.3372,True,16.1193,0.2909,111.3162,True,7.196
+8,62.2611,True,False,6776.5605,98.4346,512,True,False,7241.9924,120.0865,512,True,False,6781.9601,98.9692,512,465.4319,6.4268,-18.0303,132.0951,True,5.3996,0.0796,-0.5402,True,6.3523

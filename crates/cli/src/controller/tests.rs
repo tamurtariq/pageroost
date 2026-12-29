@@ -64,6 +64,7 @@ fn settled_pulse_zeros_during_idle_and_wait_end_needs_no_patch() {
     let server = UnixListener::bind(dir.join("api.sock")).unwrap();
     let hello = crate::tests::healthy();
     let mut actor = Actor {
+        channel: None,
         root: &dir,
         hello: &hello,
         device: true,
@@ -113,11 +114,18 @@ fn settled_pulse_zeros_during_idle_and_wait_end_needs_no_patch() {
 
 #[test]
 fn lost_heartbeat_uses_fresh_probes_and_invalidates_quiet_time() {
+    for persistent in [false, true] {
+        exercise_heartbeat_loss(persistent);
+    }
+}
+
+fn exercise_heartbeat_loss(persistent: bool) {
     let dir = std::env::temp_dir().join(format!("pr-heartbeat-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let server = UnixListener::bind(dir.join("vsock.sock")).unwrap();
     let hello = crate::tests::healthy();
     let mut actor = Actor {
+        channel: persistent.then(transport::Session::default),
         root: &dir,
         hello: &hello,
         device: true,
@@ -139,20 +147,32 @@ fn lost_heartbeat_uses_fresh_probes_and_invalidates_quiet_time() {
             s.read_exact(&mut header).unwrap();
             s.write_all(b"OK 19\n").unwrap();
             let request: pr_protocol::Request = receive(&mut s).unwrap();
-            assert_eq!(request.op, Op::Probe);
+            assert_eq!(request.op, if persistent { Op::Session } else { Op::Probe });
             assert!(nonces.insert(request.nonce));
-            if i == 2 {
+            if i == 2 || (persistent && i == 0) {
                 let mut reply = crate::tests::healthy();
+                reply.op = request.op;
                 reply.nonce = request.nonce;
                 send(&mut s, &reply).unwrap();
+                if i == 0 {
+                    // Disconnect after consuming a probe on an established stream.
+                    let probe: pr_protocol::Request = receive(&mut s).unwrap();
+                    assert_eq!(probe.op, Op::Probe);
+                    assert!(nonces.insert(probe.nonce));
+                }
             }
         }
     });
+    if persistent {
+        actor.heartbeat(ms()).unwrap();
+        assert_eq!(actor.generation(), Some(1));
+    }
     let now = ms();
     actor.policy.begin(now - 4000, 1);
     actor.policy.probe(now - 1000, Some(1960), 1350, false);
     actor.policy.probe(now, Some(1960), 1350, false);
     actor.heartbeat(now).unwrap();
+    assert_eq!(actor.generation(), persistent.then_some(2));
     assert_eq!(
         actor.policy.tick(ms(), 0, 0),
         Decision::Hold("missing_or_busy")
@@ -178,6 +198,7 @@ fn simulate(lost: bool) {
         refaults: 0,
     });
     let mut actor = Actor {
+        channel: None,
         root: &dir,
         hello: &hello,
         device: true,

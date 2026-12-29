@@ -105,6 +105,9 @@ enum Action {
         mode: Mode,
         #[arg(long, value_enum, default_value = "off")]
         policy: Control,
+        /// Reuse one ordered vsock stream per supervisor (M7 guest required).
+        #[arg(long, env = "PAGEROOST_PERSISTENT_VSOCK")]
+        persistent_vsock: bool,
         /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
         #[arg(long)]
         max_balloon_mib: Option<u64>,
@@ -395,6 +398,7 @@ fn boot(
     println!(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
+            "persistent_vsock": config.persistent,
             "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
@@ -404,7 +408,7 @@ fn boot(
             jail.check()?;
             if let Some(actor) = actor.as_mut() {
                 if let Err(error) = actor.step() {
-                    let _ = actor.stop();
+                    actor.quarantine(&error);
                     return Err(error).context("controller quarantined session");
                 }
             } else {
@@ -412,10 +416,10 @@ fn boot(
             }
         }
     }
-    if let Some(actor) = actor.as_mut() {
-        actor.stop()?;
-    }
-    let bye = request(root, Op::Shutdown)?;
+    let bye = match actor.as_mut() {
+        Some(actor) => actor.shutdown()?,
+        None => request(root, Op::Shutdown)?,
+    };
     ensure!(bye.boot_id == hello.boot_id, "shutdown identity mismatch");
     jail.wait()?;
     Ok(hello.boot_id)
@@ -559,6 +563,7 @@ pub fn run() -> Result<()> {
             id,
             mode,
             policy,
+            persistent_vsock,
             max_balloon_mib,
             idle_ms,
         } => {
@@ -569,6 +574,12 @@ pub fn run() -> Result<()> {
                 "policy needs a coding guest with reporting"
             );
             ensure!(profile == PROFILE || profile == CODING, "unknown profile");
+            ensure!(
+                !persistent_vsock || policy != Control::Off,
+                "persistent vsock needs a supervisor policy"
+            );
+            let mut config = Config::new(policy, max_balloon_mib, idle_ms)?;
+            config.persistent = persistent_vsock;
             session(
                 &cache,
                 true,
@@ -576,7 +587,7 @@ pub fn run() -> Result<()> {
                 slot(&id)?,
                 &profile,
                 mode,
-                Config::new(policy, max_balloon_mib, idle_ms)?,
+                config,
             )?;
         }
         Action::Inspect { id } => println!("{}", serde_json::to_string_pretty(&inspect(&id)?)?),

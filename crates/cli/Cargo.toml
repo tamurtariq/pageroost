@@ -9,7 +9,7 @@ publish.workspace = true
 pr-policy = { path = "../policy" }
 pr-protocol = { path = "../protocol" }
 anyhow.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

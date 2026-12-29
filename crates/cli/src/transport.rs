@@ -185,6 +185,18 @@ pub fn supervised_job(
         connection = bridge(root);
     }
     let mut stream = connection.context("connect before sending job")?;
+    dispatch(&mut stream, boot_id, action)
+}
+
+fn dispatch(
+    stream: &mut UnixStream,
+    boot_id: &str,
+    action: pr_protocol::Action,
+) -> Result<pr_protocol::Outcome> {
+    let expected = match action {
+        pr_protocol::Action::Exec { id, .. } => Some(id),
+        _ => None,
+    };
     stream.set_read_timeout(Some(Duration::from_secs(13)))?;
     let mut frame = Vec::new();
     send(
@@ -196,8 +208,11 @@ pub fn supervised_job(
         },
     )?;
     stream.write_all(&frame).context("sending guest request")?;
-    let out: pr_protocol::Outcome = receive(&mut stream).context("receiving guest result")?;
+    let out: pr_protocol::Outcome = receive(stream).context("receiving guest result")?;
     ensure!(out.boot_id == boot_id, "wrong guest generation");
+    if let Some(id) = expected {
+        ensure!(out.id == id, "wrong execution response");
+    }
     Ok(out)
 }
 
@@ -247,23 +262,67 @@ fn retry_handshakes_but_never_replay_an_acknowledged_request() {
 }
 pub fn request(root: &Path, op: Op) -> Result<Reply> {
     let mut stream = bridge(root)?;
+    control(&mut stream, op)
+}
+
+fn control(stream: &mut UnixStream, op: Op) -> Result<Reply> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut nonce = [0; 8];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     let nonce = u64::from_ne_bytes(nonce);
     send(
-        &mut stream,
+        stream,
         &Request {
             version: VERSION,
             op,
             nonce,
         },
     )?;
-    let reply: Reply = receive(&mut stream)?;
+    let reply: Reply = receive(stream)?;
     ensure!(
         reply.version == VERSION && reply.nonce == nonce && reply.op == op,
         "invalid reply to {op:?}"
     );
     Ok(reply)
+}
+
+/// Only the serialized actor owns this stream. At most one response is
+/// outstanding, and only nonce-checked read-only probes may reopen it.
+#[derive(Default)]
+pub struct Session {
+    stream: Option<UnixStream>,
+    pub generation: u64,
+}
+
+impl Session {
+    pub fn probe(&mut self, root: &Path, hello: &Reply) -> Result<Reply> {
+        let (mut stream, op) = match self.stream.take() {
+            Some(stream) => (stream, Op::Probe),
+            None => (bridge(root)?, Op::Session),
+        };
+        let reply = control(&mut stream, op)?;
+        verify(&reply, &hello.image, &hello.profile, hello.reporting)?;
+        ensure!(reply.boot_id == hello.boot_id, "stale session");
+        if op == Op::Session {
+            self.generation += 1;
+        }
+        self.stream = Some(stream);
+        Ok(reply)
+    }
+
+    pub fn job(&mut self, boot: &str, action: pr_protocol::Action) -> Result<pr_protocol::Outcome> {
+        let mut stream = self.stream.take().context("session not established")?;
+        // A failed write or lost reply may mean the guest already ran the job.
+        // Drop the stream and propagate the error, never retry or fall back.
+        let reply = dispatch(&mut stream, boot, action)?;
+        self.stream = Some(stream);
+        Ok(reply)
+    }
+
+    pub fn shutdown(&mut self) -> Result<Reply> {
+        let mut stream = self.stream.take().context("no session for shutdown")?;
+        control(&mut stream, Op::Shutdown)
+    }
 }
 pub fn verify(reply: &Reply, expected: &str, profile: &str, reporting: bool) -> Result<()> {
     ensure!(
@@ -281,3 +340,6 @@ pub fn verify(reply: &Reply, expected: &str, profile: &str, reporting: bool) -> 
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

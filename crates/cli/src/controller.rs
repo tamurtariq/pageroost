@@ -46,6 +46,7 @@ pub enum Control {
 pub struct Config {
     pub policy: Control,
     pub limits: Limits,
+    pub persistent: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -64,7 +65,11 @@ impl Config {
             idle.unwrap_or(defaults.idle_ms()),
         )
         .map_err(anyhow::Error::msg)?;
-        Ok(Self { policy, limits })
+        Ok(Self {
+            policy,
+            limits,
+            persistent: false,
+        })
     }
 }
 fn ns() -> u64 {
@@ -101,6 +106,7 @@ pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
 }
 
 pub struct Actor<'a> {
+    channel: Option<transport::Session>,
     root: &'a Path,
     hello: &'a Reply,
     device: bool,
@@ -139,6 +145,7 @@ impl<'a> Actor<'a> {
         let listener = UnixListener::bind(base.join("control.sock"))?;
         let log = File::create_new(base.join("policy.jsonl"))?;
         let mut actor = Self {
+            channel: config.persistent.then(transport::Session::default),
             root,
             hello,
             device,
@@ -202,8 +209,17 @@ impl<'a> Actor<'a> {
         }
     }
 
+    fn probe(&mut self) -> Result<Reply> {
+        match self.channel.as_mut() {
+            Some(channel) => channel.probe(self.root, self.hello),
+            None => transport::request(self.root, Op::Probe),
+        }
+    }
+    fn generation(&self) -> Option<u64> {
+        self.channel.as_ref().map(|c| c.generation)
+    }
     fn heartbeat(&mut self, start: u64) -> Result<Reply> {
-        let mut result = transport::request(self.root, Op::Probe);
+        let mut result = self.probe();
         for delay in [5, 20, 80] {
             let Err(error) = &result else { break };
             if !disconnected(error) {
@@ -224,7 +240,7 @@ impl<'a> Actor<'a> {
             self.record(json!({"event":"retry","source":"probe","delay_ms":delay,"error":error.to_string()}))?;
             thread::sleep(Duration::from_millis(delay));
             // Probes are read-only. Each attempt receives a fresh nonce.
-            result = transport::request(self.root, Op::Probe);
+            result = self.probe();
         }
         result.context("guest heartbeat")
     }
@@ -250,7 +266,10 @@ impl<'a> Actor<'a> {
                 activity.file_kib / 1024,
                 activity.busy || activity.worker.is_some(),
             );
-            self.record(json!({"event":"probe","activity":activity,"available":self.available}))?;
+            self.record(
+                json!({"event":"probe","activity":activity,"available":self.available,
+                "session":self.generation()}),
+            )?;
         }
         self.refresh()?;
         let decision = self
@@ -294,15 +313,19 @@ impl<'a> Actor<'a> {
         }
         let dispatch = ns();
         let hello = self.hello;
-        let result = transport::supervised_job(
-            self.root,
-            &hello.boot_id,
-            msg.action.clone(),
-            |delay, error| {
-                self.record(json!({"event":"retry","source":"connect",
+        let result = if let Some(channel) = self.channel.as_mut() {
+            channel.job(&hello.boot_id, msg.action.clone())
+        } else {
+            transport::supervised_job(
+                self.root,
+                &hello.boot_id,
+                msg.action.clone(),
+                |delay, error| {
+                    self.record(json!({"event":"retry","source":"connect",
                 "delay_ms":delay,"error":error.to_string()}))
-            },
-        )
+                },
+            )
+        }
         .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
         let now = ms();
         match msg.action {
@@ -310,7 +333,7 @@ impl<'a> Actor<'a> {
             Action::Exec { .. } if result.state == "exited" => self.policy.exit(now),
             _ => {}
         }
-        self.record(json!({"event":"command","action":msg.action,"state":result.state,
+        self.record(json!({"event":"command","action":msg.action,"state":result.state,"session":self.generation(),
             "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib}))?;
         Ok(result)
     }
@@ -358,7 +381,19 @@ impl<'a> Actor<'a> {
         }
         Ok(())
     }
-    pub fn stop(&mut self) -> Result<()> {
+    pub fn quarantine(&mut self, error: &anyhow::Error) {
+        let _ = self.record(json!({"event":"quarantine","session":self.generation(),
+            "error":format!("{error:#}")}));
+        let _ = self.stop();
+    }
+    pub fn shutdown(&mut self) -> Result<Reply> {
+        self.stop()?;
+        match self.channel.as_mut() {
+            Some(channel) => channel.shutdown(),
+            None => transport::request(self.root, Op::Shutdown),
+        }
+    }
+    fn stop(&mut self) -> Result<()> {
         if self.expected > 0
             && matches!(
                 self.control,

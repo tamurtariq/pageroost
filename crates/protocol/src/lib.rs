@@ -1,4 +1,4 @@
-//! One bounded request and reply per vsock connection.
+//! One bounded request and reply at a time. Only Session opts into reuse.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 
@@ -83,6 +83,7 @@ pub struct Outcome {
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Hello,
+    Session,
     Probe,
     Shutdown,
 }
