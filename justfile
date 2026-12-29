@@ -2,6 +2,10 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
+    python3 -m unittest discover -s bench/m2
+
+coding-guest:
+    bash scripts/m2-build.sh
 
 doctor:
     sh scripts/delegated.sh doctor

@@ -247,6 +247,10 @@ def block(args, trial, arms, seed, control):
         slot = f"m{i+1}"
         plans[slot] = ([dict(at_ms=1000,tool="hold",value=0,wait=True)] if control
                        else schedule(trace, seed, i, args.cycles))
+        if args.stage == "natural":
+            # Retain original offsets and edit values. Begin the first wait after verify.
+            plans[slot] = [dict(step,wait=True) if step["tool"]=="verify" else step
+                           for step in plans[slot] if step["tool"]!="burst"]
     (root/"schedule.json").write_text(json.dumps(plans, sort_keys=True))
     duration = 42 if control else args.cycles*60
     print(f"Starting {trial} {arms} for {duration}s",flush=True)
@@ -313,7 +317,7 @@ def main():
     parser.add_argument("cache",type=Path)
     parser.add_argument("out",type=Path)
     parser.add_argument("--cycles",type=int,default=1,choices=range(1,16))
-    parser.add_argument("--stage",choices=["control","coding","both"],default="both")
+    parser.add_argument("--stage",choices=["control","coding","both","natural"],default="both")
     args=parser.parse_args()
     args.out.mkdir(parents=True)
     manifest={"schema":1,"kernel":platform.release(),"ram":meminfo(Path("/proc/meminfo"),"MemTotal"),
@@ -323,6 +327,10 @@ def main():
         "thp":Path("/sys/kernel/mm/transparent_hugepage/enabled").read_text().strip(),
         "tools":(args.cache/"image/versions").read_text(),"driver":digest(Path(__file__))}
     (args.out/"manifest.json").write_text(json.dumps(manifest,indent=2))
+    if args.stage=="natural":
+        for order in ("ab","ba"):
+            block(args,f"natural-5-{order}",list(order.upper()),5,False)
+        return
     if args.stage!="coding":
         block(args,"control-ab",["A","B"],5,True)
         block(args,"control-bb0",["B","B0"],5,True)

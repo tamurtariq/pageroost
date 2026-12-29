@@ -1,8 +1,20 @@
 # PageRoost
 
-**M1 · Boot and measure a Linux microVM**
+**M2 · Run stateful commands in Firecracker microVMs**
 
-PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. It boots a minimal Linux guest with a Rust PID 1, probes it over virtio-vsock and shuts it down. The adaptive controller is planned for a later milestone.
+PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The two-session pilot compares stock Firecracker with native free-page reporting. The adaptive controller is planned for M3.
+
+In the [WSL2 pilot](docs/m2-results.md), reporting reduced mean host charge by **0.08% for coding alone** and **34.74% with a temporary 768 MiB allocation**. Peak charge barely changed.
+
+## Run a coding session
+
+Follow the [M2 build, command and benchmark guide](docs/m2.md). Use the coding image to edit, compile and test a C project, search a 256 MiB corpus and measure host memory. The original M1 smoke test below uses the smaller lifecycle-only image.
+
+```bash
+bash scripts/m2-build.sh
+sudo "${CARGO_TARGET_DIR:-target}/release/pageroost" create --profile offline-coding-v1 \
+  --cache "${PAGEROOST_M2_CACHE:-$HOME/.cache/pageroost-m2}" --mode reporting
+```
 
 ## Boot one guest
 
@@ -38,18 +50,17 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 **Decision to make** — Can the same host run more independent sessions if we reclaim guest memory while tools are idle and give capacity back before the next command? The hard case is a second build that needs the cache we just evicted. Count the time to get that cache back.
 
-## Next VM experiment
-
-Boot two stock Firecracker guests with the same image. In each, read a large fixture, touch a temporary allocation, free it and wait. Enable automatic free-page reporting in just one guest. Plot host memory against tool timings, then repeat with the configurations reversed. If the reporting guest shows no evidence of returning pages, diagnose the kernel and the measurement setup before writing a scheduler.
+## Design and experiments
 
 | Document | Use it to |
 | --- | --- |
+| [M2 operator guide](docs/m2.md) | Run the coding workload, paired controls, timeline and fault suite |
 | [Implementation sequence](docs/implementation.md) | Assign milestones, build the Cargo workspace and check each merge gate |
 | [Runtime design](docs/architecture.md) | Implement the VM lifecycle, guest protocol and memory policy |
 | [Benchmark contract](docs/benchmark.md) | Reproduce the comparison, calculate capacity and interpret failures |
 | [Experiment settings](bench/mvp.toml) | Review exact starting values, replay order and acceptance criteria |
 
-The memory comparison is provisional. A successful guest boot establishes the control path. Measuring savings requires later workload and baseline trials.
+The short WSL pilot covers upstream behavior. The full capacity protocol requires a dedicated reference machine.
 
 ## Release decision
 
