@@ -1,0 +1,115 @@
+# Proposed v1 inputs. Freeze a copy and its digest before collecting holdout data.
+schema = 1
+experiment = "pageroost-mvp"
+firecracker = "v1.19.0"
+arch = "x86_64"
+profile = "offline-coding-v1"
+
+[host]
+min_disk_free_mib = 8192 # M0 preflight floor, not a full image capacity estimate
+reference_ram_gib = 32
+fleet_max_mib = 24576
+fleet_swap_max_mib = 0
+min_host_available_mib = 2048
+distress_seconds = 3
+max_full_psi_fraction = 0.10
+psi_window_s = 10
+
+[guest]
+vcpus = 1
+ram_mib = 2048
+vsock_port = 5000
+boot_timeout_s = 15
+swap = false
+network = false
+
+[arms.A]
+device = false
+reporting = false
+policy = "off"
+
+[arms.B]
+device = true
+reporting = true
+policy = "off"
+
+[arms.C]
+device = true
+reporting = true
+policy = "declared-wait"
+
+[arms.D]
+device = true
+reporting = true
+policy = "timer"
+
+[balloon]
+initial_mib = 0
+deflate_on_oom = true
+stats_interval_s = 1
+
+[policy]
+tick_ms = 250
+quiet_ms = 3000
+wait_ttl_ms = 30000
+guest_probe_ms = 1000
+max_probe_age_ms = 2000
+min_quiet_probes = 2
+guest_floor_mib = 768
+reserve_mib = 384
+low_available_mib = 192
+max_inflate_fraction = 0.5
+quantum_mib = 64
+min_target_mib = 128
+tolerance_mib = 16
+stall_ms = 2000
+inflate_timeout_ms = 5000
+wake_poll_ms = 20
+wake_timeout_ms = 2000
+
+[measurement]
+fleet_sample_ms = 250
+leaf_sample_ms = 1000
+pss_sample_s = 5
+max_missing_fraction = 0.01
+max_fleet_gap_ms = 1000
+fixed_sessions = 8
+cycle_s = 60
+warmup_cycles = 2
+pilot_cycles = 3
+measured_cycles = 15
+deadline_ms = 10000
+pilot_seeds = [5, 17]
+holdout_seeds = [101, 211, 307, 401, 503, 601, 701, 809, 907, 1009, 1103, 1201]
+# Balanced crossover, one row per seed, cycling every four seeds
+arm_orders = ["ABDC", "BCAD", "CDBA", "DACB"]
+bootstrap_samples = 10000
+bootstrap_seed = 4701
+
+[capacity]
+coarse_sessions = [8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48]
+fine_step = 1
+screen_cycles = 3
+screen_seeds = [5, 17]
+confirm_seeds = [101, 211, 307, 401]
+max_p99_ratio_vs_b8 = 1.10
+min_on_time_fraction = 1.0
+
+[decision]
+min_savings_vs_b = 0.25
+max_p99_ratio_vs_b = 1.10
+max_cpu_ratio_vs_b = 1.15
+min_capacity_ratio_vs_b = 1.25
+stretch_capacity_ratio_vs_b = 2.0
+min_savings_vs_d = 0.05
+
+# Offsets are seconds within each session's cycle. Wait starts at actual exit.
+# Labels affect C only. All arms receive identical tool arrivals and events.
+[trace]
+id = "coding-v1"
+offset_s = [0, 2, 5, 10, 12, 15, 30, 32, 37, 40]
+tools = ["edit", "search", "build", "test", "verify", "burst", "search", "edit", "build", "test"]
+after_exit = ["none", "none", "none", "none", "none", "model", "none", "none", "none", "model"]
+burst_mib = 768
+fixture_mib = 256
+phase_quantum_ms = 10

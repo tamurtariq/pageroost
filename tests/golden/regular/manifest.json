@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "attempt": "golden",
+  "config_sha256": "fd7cc6d9eeb7738aa318b1840781c39de839abd0910429439ac6865cc4919364",
+  "executable_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "fingerprint": "e4de4149a890a7c9a1760f350087287a4113619857a835a4f96bf62151b4fba5",
+  "version": "0.1.0",
+  "kernel": "synthetic",
+  "arch": "x86_64",
+  "git_revision": null,
+  "host_ram_bytes": 34359738368,
+  "fleet_limit_bytes": 25769803776,
+  "allocation_bytes": 2147483648,
+  "interval_ns": 250000000,
+  "max_gap_ns": 1000000000,
+  "max_missing_fraction": 0.01
+}

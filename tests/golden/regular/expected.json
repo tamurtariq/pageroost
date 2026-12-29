@@ -1,0 +1,11 @@
+{
+  "mean_bytes": 1342177280.0,
+  "gib_seconds": 5.0,
+  "peak_bytes": 2147483648,
+  "peak_leaf_bytes": 2147483648,
+  "samples": 17,
+  "missed_slots": 0,
+  "commands": 1,
+  "failed_commands": 0,
+  "passed": true
+}
