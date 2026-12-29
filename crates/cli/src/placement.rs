@@ -3,7 +3,10 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io, mem::size_of};
 
-#[derive(Serialize)]
+mod adaptive;
+pub use adaptive::Adaptive;
+
+#[derive(Clone, Serialize)]
 pub struct Placement {
     tid: i32,
     cpu: usize,
@@ -80,6 +83,20 @@ pub fn spread(pid: u32, index: usize, allow_siblings: bool) -> Result<Placement>
         .context("slot exceeds allowed CPU count")?;
     let siblings = allow_siblings.then(|| core_mask(&topology, cpu));
     let mask = siblings.as_deref().unwrap_or(std::slice::from_ref(&cpu));
+    bind(tid, mask)?;
+    Ok(Placement {
+        tid,
+        cpu,
+        allowed: original,
+        siblings,
+    })
+}
+
+fn bind(tid: i32, mask: &[usize]) -> Result<()> {
+    ensure!(
+        !mask.is_empty() && mask.iter().all(|&cpu| cpu < libc::CPU_SETSIZE as usize),
+        "invalid vCPU mask"
+    );
     // SAFETY: all CPUs came from the bounded CPU_ISSET enumeration above. Only
     // the identified vCPU of our own live single-vCPU child is affected.
     let result = unsafe {
@@ -93,12 +110,7 @@ pub fn spread(pid: u32, index: usize, allow_siblings: bool) -> Result<Placement>
         return Err(io::Error::last_os_error()).context("pin Firecracker vCPU");
     }
     ensure!(allowed(tid)? == mask, "vCPU placement was not applied");
-    Ok(Placement {
-        tid,
-        cpu,
-        allowed: original,
-        siblings,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

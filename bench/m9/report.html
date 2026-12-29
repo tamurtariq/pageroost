@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost · M9 CPU placement</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172a38;--muted:#52666e;--line:#cdd9d7;--m9:#007365;--m8:#b45c23;--native:#3558a5}
+body{background:#f6f7f3;color:var(--ink);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:auto;padding:clamp(14px,4vw,48px);max-width:1190px}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-top:3px solid;gap:8px}
+header,.label{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase}
+h1{font-size:clamp(30px,5vw,55px);line-height:1.08;margin:25px 0 12px;letter-spacing:-.05em}
+h2{font-size:20px;letter-spacing:-.02em;margin:0 0 8px}
+p,small,footer{color:var(--muted)}p{margin:6px 0 16px}small{font-size:14px}
+nav,.group,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+nav{margin:28px 0 18px;gap:12px}
+button{background:transparent;color:inherit;border:1px solid #acbfbf;border-radius:7px;padding:9px 14px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:white;background:#173d48;border-color:#173d48}
+button:focus-visible{outline:3px solid #d69345;outline-offset:2px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));margin:14px 0}
+article{padding:clamp(14px,2vw,24px);border-radius:10px;background:#fff;border:1px solid var(--line);min-width:0}
+strong{display:block;font-size:clamp(24px,3vw,35px);letter-spacing:-.04em}
+section{margin:30px 0}.scroll{overflow:auto}table{border-collapse:collapse;font-size:15px;width:100%;white-space:nowrap}
+td,th{border-bottom:1px solid var(--line);text-align:right;padding:11px 12px}td:first-child,th:first-child{text-align:left}th{font-weight:600}
+.tag{display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:2px}.m9{background:var(--m9)}.m8{background:var(--m8)}.native{background:var(--native)}
+.track{height:14px;position:relative;background:#e8eded;margin-top:6px}.bar{height:100%}
+.mark{position:absolute;top:-4px;height:22px;border-left:2px dashed var(--ink)}.row{margin:20px 0 0}
+.yes{color:#006659}.no,#errors{color:#a43f1d}#errors:empty{display:none}
+summary{cursor:pointer;font-weight:600}footer{border-top:1px solid var(--line);padding:20px 0;margin-top:28px;font-size:14px}
+</style>
+<header><span>PageRoost / M9</span><span>WSL2 · Firecracker · KVM</span></header>
+<h1>Adaptive vCPU placement</h1>
+<p id="subtitle"></p>
+<p id="errors" role="alert"></p>
+<nav>
+<div class="group" id="levels" aria-label="Session count"></div>
+<div class="group" id="metric" aria-label="Latency statistic"></div>
+</nav>
+<main aria-live="polite">
+<div id="cards" class="grid"></div>
+<div id="charts" class="grid"></div>
+<p id="explain"></p>
+<section>
+<h2>Which fleets met the latency budget?</h2>
+<p id="budget"></p>
+<div class="scroll" id="density"></div>
+</section>
+<section>
+<h2>Paired results by round</h2>
+<p>Each configuration occupies each position once at this session count. The same seed and arrival times apply throughout.</p>
+<div class="scroll" id="pairs"></div>
+</section>
+<section>
+<h2>When did M9 change affinity?</h2>
+<p>Each guest starts with a single core’s allowed threads. Pressure after a build releases that restriction. Three healthy builds restore the home mask. Decisions during warmup carry into measurement.</p>
+<div class="scroll" id="adaptive"></div>
+<p id="late"></p>
+</section>
+<details open><summary>Trial details in execution order</summary>
+<div class="scroll" id="trials"></div></details>
+</main>
+<footer>Mean memory covers the 8 GiB fleet cgroup, including file cache. M9 and M8 add identical pulse reclamation to native reporting. Native uses unrestricted scheduling. Latency includes queueing, wait-end and guest execution. CPU wait is cumulative time runnable across all vCPU threads inside Linux. Three matched rounds on a shared laptop do not establish a production capacity boundary.</footer>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const names={m9:'M9 adaptive',m8:'M8 siblings',native:'Native'};
+const keys=Object.keys(names);
+const fmt=(x,d=1)=>Number.isFinite(x)?x.toFixed(d):'—';
+const delta=x=>(x>0?'+':'')+fmt(x,2)+'%';
+const tag=k=>'<span class="tag '+k+'"></span>'+names[k];
+const table=(cols,rows)=>'<table><thead><tr>'+cols.map(k=>'<th scope="col">'+k+'</th>').join('')+'</tr></thead><tbody>'+
+  rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+const button=(k,label,active)=>'<button data-key="'+k+'" aria-pressed="'+active+'">'+label+'</button>';
+const levels=[...new Set(data.summary.map(r=>r.sessions))].sort((a,b)=>a-b);
+const measures={median_p99_ms:'Median p99',pooled_p99_ms:'Pooled p99',max_p99_ms:'Worst p99'};
+let n=levels.at(-1),metric='median_p99_ms';
+el('subtitle').textContent=data.trials.length+' completed fleets · '+data.trials.reduce((sum,x)=>sum+x.builds,0).toLocaleString('en-US')+' measured builds · '+data.meta.cpu+' · seed '+data.meta.seed;
+el('errors').textContent=(data.original_guest&&data.original_m8&&data.original_native?'':'Historical control or image hashes differ. ')+(data.failures.length?data.failures.length+' earlier attempts failed. The tables use complete rounds. See failures.csv for the recorded errors.':'');
+function render(){
+ if(!levels.length){el('errors').textContent+=' No complete balanced levels.';return}
+ el('levels').innerHTML=levels.map(v=>button(v,v+' sessions',v===n)).join('');
+ el('metric').innerHTML=Object.entries(measures).map(([k,v])=>button(k,v,k===metric)).join('');
+ const rows=data.trials.filter(r=>r.sessions===n);
+ const byKey=Object.fromEntries(data.summary.filter(r=>r.sessions===n).map(r=>[r.label,r]));
+ const a=byKey.m9, b=byKey.m8, c=byKey.native;
+ const pairs=data.comparisons.filter(r=>r.sessions===n);
+ const card=(title,value,caption)=>'<article><span class="label">'+title+'</span><strong>'+value+'</strong><small>'+caption+'</small></article>';
+ el('cards').innerHTML=card('M9 · '+measures[metric],fmt(a[metric])+' ms',delta(100*(a[metric]/b[metric]-1))+' versus M8')+
+   card('Saved vs native',fmt(100*(1-a.mean_mib/c.mean_mib),2)+'%',fmt(c.mean_mib-a.mean_mib)+' MiB lower mean charge')+
+   card('M9 within 110% of native',pairs.filter(p=>p.latency_ok).length+' / 3 rounds',pairs.filter(p=>p.faster_than_m8).length+' of 3 faster than M8 on p99');
+ function bars(title,key,unit,limit,scale,note){
+   const max=Math.max(scale,...keys.map(k=>byKey[k][key]));
+   const mark=limit?'<span class="mark" style="left:'+limit/max*100+'%"></span>':'';
+   return '<article><h2>'+title+'</h2><small>'+note+'</small>'+keys.map(k=>{
+      const v=byKey[k][key];
+      return '<div class="row"><span>'+tag(k)+'</span><b>'+fmt(v)+' '+unit+'</b></div><div class="track">'+mark+
+          '<div class="bar '+k+'" style="width:'+v/max*100+'%"></div></div>';
+   }).join('')+'</article>';
+ }
+ el('charts').innerHTML=bars(measures[metric]+' · scheduled builds',metric,'ms',data.budget,data.budget*1.12,'Dashed line marks the fixed p99 budget')+
+    bars('Mean fleet memory','mean_mib','MiB',0,data.meta.limit_mib,'Zero to '+data.meta.limit_mib+' MiB · three equally long runs');
+ el('explain').textContent=({median_p99_ms:'The middle of three separately computed trial p99 values.',pooled_p99_ms:'One p99 across all '+a.builds+' measured builds per configuration.',max_p99_ms:'The largest of the three trial p99 values.'})[metric]+' The tables below always use individual trial p99 values.';
+ el('budget').textContent='Count of runs with p99 at or below '+fmt(data.budget,4)+' ms. All three must pass for a consistent result.';
+ el('density').innerHTML=table(['Sessions',...keys.map(k=>names[k])],levels.map(v=>[v,...keys.map(k=>{
+  const r=data.summary.find(x=>x.sessions===v&&x.label===k);
+  return '<b class="'+(r.consistent?'yes':'no')+'">'+r.passes+' / 3</b> · '+fmt(r.min_p99_ms)+'–'+fmt(r.max_p99_ms)+' ms';
+ })]));
+ el('pairs').innerHTML=table(['Round','Order','M9 p99','M8 p99','Native p99','Saved vs native','M9 minus M8'],pairs.map(p=>
+  [p.round,rows.filter(r=>r.round===p.round).map(r=>r.label.toUpperCase()).join(' → '),fmt(p.m9_p99_ms)+' ms',fmt(p.m8_p99_ms)+' ms',fmt(p.native_p99_ms)+' ms',fmt(p.saved_pct,2)+'%',fmt(p.m9_minus_m8_mib)+' MiB']));
+ el('adaptive').innerHTML=table(['Round','Wide builds','Widened in warmup','Acute','Sustained','Recovered'],rows.filter(r=>r.label==='m9').map(r=>[r.round,r.wide_builds+' / '+r.builds,r.warm_widen,r.acute,r.sustained,r.recovered]));
+ el('late').textContent='Of '+a.over_budget+' M9 builds above budget, '+a.late_wide+' started with wide affinity, '+a.late_guest+' exceeded the budget inside the guest tool alone and '+a.late_high_wait+' accumulated at least 4 ms of Linux vCPU wait. These counts can overlap.';
+ el('trials').innerHTML=table(['Round / slot','Configuration','p95 ms','p99 ms','Over budget','Mean MiB','Migrations','CPU wait ms'],rows.map(r=>
+  [r.round+' / '+r.position,tag(r.label),fmt(r.p95_ms),fmt(r.p99_ms),r.over_budget+' / '+r.builds,fmt(r.mean_mib),r.migrations,fmt(r.runnable_wait_ms)]));
+}
+el('levels').onclick=e=>{if(e.target.dataset.key){n=Number(e.target.dataset.key);render()}};
+el('metric').onclick=e=>{if(e.target.dataset.key){metric=e.target.dataset.key;render()}};
+render();
+</script>
+</html>

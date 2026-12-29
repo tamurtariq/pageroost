@@ -1,8 +1,10 @@
 # PageRoost
 
-**M8 · CPU placement for concurrent builds**
+**M9 · Adaptive CPU placement**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M9 counterbalanced WSL2 study](docs/m9.md) completed 7,488 builds in 27 matched fleets, with two additional M8 warmup failures retained. M9 saved **6.10–7.36%** in mean memory versus native reporting. At eight sessions the median trial p99 was **75.7 ms for M9**, 61.3 ms for M8's sibling masks and 74.9 ms for native. M9 missed the fixed 62.3 ms density budget in every trial. Adaptive placement is available through `--adaptive-cpu` for experiments. The scheduling default remains unrestricted.
 
 The [M8 WSL2 pilot](docs/m8.md) tested core-first vCPU placement on the M7 guest. With `--spread-vcpus`, p99 was **50.0 ms at four sessions** and **59.3 ms at six**. Mean memory savings versus native reporting were 6.15–7.57% across the primary matrix. At eight sessions, single-thread affinity missed the latency budget twice, including a 1.22 s p99 in the repeat. A separate `--spread-vcpus --allow-siblings` trial reached **57.0 ms** at eight by allowing both threads of each assigned core. Scheduling remains unrestricted by default. No increase in sustainable session density has been established.
 

@@ -64,6 +64,7 @@ fn settled_pulse_zeros_during_idle_and_wait_end_needs_no_patch() {
     let server = UnixListener::bind(dir.join("api.sock")).unwrap();
     let hello = crate::tests::healthy();
     let mut actor = Actor {
+        cpu: None,
         channel: None,
         root: &dir,
         hello: &hello,
@@ -125,6 +126,7 @@ fn exercise_heartbeat_loss(persistent: bool) {
     let server = UnixListener::bind(dir.join("vsock.sock")).unwrap();
     let hello = crate::tests::healthy();
     let mut actor = Actor {
+        cpu: None,
         channel: persistent.then(transport::Session::default),
         root: &dir,
         hello: &hello,
@@ -198,6 +200,7 @@ fn simulate(lost: bool) {
         refaults: 0,
     });
     let mut actor = Actor {
+        cpu: None,
         channel: None,
         root: &dir,
         hello: &hello,

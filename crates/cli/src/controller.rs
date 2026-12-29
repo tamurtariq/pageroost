@@ -49,6 +49,7 @@ pub struct Config {
     pub persistent: bool,
     pub spread_vcpus: bool,
     pub allow_siblings: bool,
+    pub adaptive_cpu: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -73,6 +74,7 @@ impl Config {
             persistent: false,
             spread_vcpus: false,
             allow_siblings: false,
+            adaptive_cpu: false,
         })
     }
 }
@@ -110,6 +112,7 @@ pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
 }
 
 pub struct Actor<'a> {
+    pub cpu: Option<crate::placement::Adaptive>,
     channel: Option<transport::Session>,
     root: &'a Path,
     hello: &'a Reply,
@@ -149,6 +152,7 @@ impl<'a> Actor<'a> {
         let listener = UnixListener::bind(base.join("control.sock"))?;
         let log = File::create_new(base.join("policy.jsonl"))?;
         let mut actor = Self {
+            cpu: None,
             channel: config.persistent.then(transport::Session::default),
             root,
             hello,
@@ -315,6 +319,16 @@ impl<'a> Actor<'a> {
                 "unsafe dispatch"
             );
         }
+        let cpu_before = match (&self.cpu, &msg.action) {
+            (
+                Some(cpu),
+                Action::Exec {
+                    tool: pr_protocol::Tool::Build,
+                    ..
+                },
+            ) => Some(cpu.sample()?),
+            _ => None,
+        };
         let dispatch = ns();
         let hello = self.hello;
         let result = if let Some(channel) = self.channel.as_mut() {
@@ -331,6 +345,16 @@ impl<'a> Actor<'a> {
             )
         }
         .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
+        let cpu = match (&mut self.cpu, cpu_before) {
+            (Some(cpu), Some(before)) if result.state == "exited" && result.exit == Some(0) => {
+                let start = ns();
+                let mut event = cpu.observe(before, result.elapsed_us)?;
+                event["start_ns"] = start.into();
+                event["end_ns"] = ns().into();
+                Some(event)
+            }
+            _ => None,
+        };
         let now = ms();
         match msg.action {
             Action::WaitBegin { epoch } if result.state == "ok" => self.policy.begin(now, epoch),
@@ -338,7 +362,7 @@ impl<'a> Actor<'a> {
             _ => {}
         }
         self.record(json!({"event":"command","action":msg.action,"state":result.state,"session":self.generation(),
-            "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib}))?;
+            "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib,"cpu":cpu}))?;
         Ok(result)
     }
     pub fn step(&mut self) -> Result<()> {

@@ -114,6 +114,9 @@ enum Action {
         /// Let the vCPU use any allowed SMT sibling of its selected core.
         #[arg(long, env = "PAGEROOST_ALLOW_SIBLINGS", requires = "spread_vcpus")]
         allow_siblings: bool,
+        /// Start on a core's SMT siblings and relax affinity under build pressure.
+        #[arg(long, env = "PAGEROOST_ADAPTIVE_CPU", conflicts_with_all = ["spread_vcpus", "allow_siblings"])]
+        adaptive_cpu: bool,
         /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
         #[arg(long)]
         max_balloon_mib: Option<u64>,
@@ -390,10 +393,13 @@ fn boot(
         fs::metadata(format!("/proc/{pid}"))?.uid() == slot.uid,
         "VMM privilege drop failed"
     );
-    let placement = config
-        .spread_vcpus
+    let placement = (config.spread_vcpus || config.adaptive_cpu)
         .then(|| {
-            crate::placement::spread(pid, (slot.cid - FIRST.cid) as usize, config.allow_siblings)
+            crate::placement::spread(
+                pid,
+                (slot.cid - FIRST.cid) as usize,
+                config.allow_siblings || config.adaptive_cpu,
+            )
         })
         .transpose()?;
     let mut actor = if policy != Control::Off {
@@ -407,9 +413,17 @@ fn boot(
     } else {
         None
     };
+    if config.adaptive_cpu {
+        actor.as_mut().context("missing CPU supervisor")?.cpu =
+            Some(crate::placement::Adaptive::new(
+                pid,
+                placement.as_ref().context("missing initial placement")?,
+            )?);
+    }
     println!(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
+            "adaptive_cpu": config.adaptive_cpu,
             "persistent_vsock": config.persistent,
             "placement": placement,
             "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
@@ -579,6 +593,7 @@ pub fn run() -> Result<()> {
             persistent_vsock,
             spread_vcpus,
             allow_siblings,
+            adaptive_cpu,
             max_balloon_mib,
             idle_ms,
         } => {
@@ -597,6 +612,11 @@ pub fn run() -> Result<()> {
             config.persistent = persistent_vsock;
             config.spread_vcpus = spread_vcpus;
             config.allow_siblings = allow_siblings;
+            ensure!(
+                !adaptive_cpu || policy != Control::Off,
+                "adaptive CPU placement needs a supervisor policy"
+            );
+            config.adaptive_cpu = adaptive_cpu;
             session(
                 &cache,
                 true,
