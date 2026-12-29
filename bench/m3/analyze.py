@@ -44,9 +44,9 @@ def check_limits(arm, info, events):
             start = None
 
 
-def verify_commands(boot, arm, plan, commands):
+def verify_commands(boot, arm, plan, commands, first_id=6):
     require([c["step"] for c in commands] == plan, "missing or changed command")
-    for i,c in enumerate(commands,6):
+    for i,c in enumerate(commands,first_id):
         r = c["result"]
         step = c["step"]
         expected = {"edit":f'edited {step["value"]}', "build":"", "test":f'PASS {step["value"]}',
@@ -111,6 +111,20 @@ def actions(log, boot, arm, trace):
                 refaults=probes[-1]["activity"]["refaults"]-probes[0]["activity"]["refaults"])
 
 
+def verify_machine(info, arm):
+    device = info["machine"]["balloon"]
+    machine = info["machine"]["machine-config"]
+    require(info["policy"]==POLICY[arm] and info["guest"]["reporting"]==(arm!="A")
+            and machine["mem_size_mib"]==2048 and machine["vcpu_count"]==1,
+            "unexpected VM settings")
+    if arm=="A":
+        require(device is None, "stock has a balloon")
+    else:
+        require(device["amount_mib"]==0 and device["free_page_reporting"]
+                and device["deflate_on_oom"] and device["stats_polling_interval_s"]==1
+                and not device["free_page_hinting"], "unexpected balloon")
+
+
 def inspect(folder, trace, order, count, seen):
     require((folder/"complete").is_file(), f"missing completion {folder}")
     meta = load(folder/"block.json")
@@ -127,17 +141,7 @@ def inspect(folder, trace, order, count, seen):
         boot = info["guest"]["boot_id"]
         require(info["id"]==slot and boot not in seen, "slot or generation mismatch")
         seen.add(boot)
-        device = info["machine"]["balloon"]
-        machine = info["machine"]["machine-config"]
-        require(info["policy"]==POLICY[arm] and info["guest"]["reporting"]==(arm!="A")
-                and machine["mem_size_mib"]==2048 and machine["vcpu_count"]==1,
-                "unexpected VM settings")
-        if arm=="A":
-            require(device is None, "stock has a balloon")
-        else:
-            require(device["amount_mib"]==0 and device["free_page_reporting"]
-                    and device["deflate_on_oom"] and device["stats_polling_interval_s"]==1
-                    and not device["free_page_hinting"], "unexpected balloon")
+        verify_machine(info,arm)
         commands = lines(folder/f"{slot}.jsonl")
         plan = meta["plans"][index]
         require(len(plan)==count*{"wake":3,"cache":6,"natural":9}.get(trace,10),"plan length")

@@ -74,7 +74,7 @@ def schedule(trace, seed, index, cycles):
 
 
 @contextlib.contextmanager
-def fleet():
+def fleet(limit_mib=6144):
     membership = Path(next(l[3:] for l in Path("/proc/self/cgroup").read_text().splitlines()
                            if l.startswith("0::")))
     check(membership.name == "observer", "use systemd-run with DelegateSubgroup=observer")
@@ -87,7 +87,7 @@ def fleet():
     path.mkdir()
     try:
         (path/"cgroup.subtree_control").write_text(enable)
-        for name, size in [("memory.max", 6*1024*MIB), ("memory.swap.max", 0)]:
+        for name, size in [("memory.max", limit_mib*MIB), ("memory.swap.max", 0)]:
             (path/name).write_text(str(size))
             check(int((path/name).read_text()) == size, f"bad {name}")
         yield path

@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 slot=${1:-m1}
-if (( $# > 1 )) || [[ "$slot" != m1 && "$slot" != m2 ]]; then
-    echo "usage: bash scripts/m4-session.sh [m1|m2]" >&2
+if (( $# > 1 )) || [[ ! "$slot" =~ ^m[1-8]$ ]]; then
+    echo "usage: bash scripts/m4-session.sh [m1..m8]" >&2
     exit 2
 fi
 cli="${CARGO_TARGET_DIR:-target}/release/pageroost"

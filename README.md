@@ -1,8 +1,10 @@
 # PageRoost
 
-**M4 · Tune idle memory reclamation for faster builds**
+**M5 · Session density and build latency on one host**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+In the [first M5 WSL2 screen](docs/m5.md), all three configurations completed eight concurrent sessions within an 8 GiB fleet cap. PageRoost saved **5.0%** mean memory over native free-page reporting and **15.0%** over stock Firecracker. Its build p99 reached **179.9 ms**, versus 56.6 ms for native reporting and 55.4 ms for stock. Both baselines passed the 62.3 ms budget at eight. Adaptive reclamation showed no density gain. A repeat stopped on vsock errors during the native trial, so capacity remains unconfirmed.
 
 The [M4 pilot](docs/m4.md) compares smaller balloon targets and longer idle intervals against the [M3 controller](docs/m3-results.md). The selected opt-in preset caps inflation at **832 MiB after 5 seconds**. On the cache-heavy trace it cut median time to the next build from 314.5 to 208.7 ms, while using 161 MiB more host memory in late idle. Native reporting remains the default.
 
@@ -61,6 +63,7 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 | Document | Use it to |
 | --- | --- |
+| [M5 results and runbook](docs/m5.md) | Compare concurrent sessions under a fixed memory cap and replay the evidence |
 | [M4 results and runbook](docs/m4.md) | Compare memory, build latency and restoration across adaptive settings |
 | [M3 runbook](docs/m3.md) | Exercise the controller, repeat the baseline comparisons and inspect recovery |
 | [M2 operator guide](docs/m2.md) | Run the coding workload, paired controls, timeline and fault suite |
@@ -69,7 +72,7 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 | [Benchmark contract](docs/benchmark.md) | Reproduce the comparison, calculate capacity and interpret failures |
 | [Experiment settings](bench/mvp.toml) | Review exact starting values, replay order and acceptance criteria |
 
-The WSL pilots cover two sessions at a time. The full capacity protocol requires a dedicated reference machine.
+M2 through M4 tested pairs of VMs. M5 supports up to eight concurrent sessions in a single fleet. The full capacity protocol requires a dedicated reference machine.
 
 ## Release decision
 

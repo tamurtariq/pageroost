@@ -4,6 +4,7 @@ check:
     cargo test --workspace --locked
     python3 -m unittest discover -s bench/m2
     python3 -m unittest discover -s bench/m3
+    python3 -m unittest discover -s bench/m5
 
 adaptive-guest:
     bash scripts/m3-build.sh

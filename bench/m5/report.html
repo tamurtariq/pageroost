@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost · M5 session density</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f5f5f0;color:#142d36;font:16px/1.55 system-ui,sans-serif;margin:0}
+main{max-width:1060px;margin:auto;padding:40px 4% 70px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #b2bebc;padding-bottom:12px;gap:12px}
+b,th,td,.value,button{font-variant-numeric:tabular-nums}
+header b{letter-spacing:-.5px;font-size:20px}
+header span,small,p{color:#51666b}
+h1{font-size:clamp(30px,4vw,48px);letter-spacing:-1.6px;line-height:1.16;margin:30px 0 8px}
+p{margin:8px 0 20px}
+h2{font-size:18px;margin:0 0 10px}
+section{padding:24px;background:white;border:1px solid #d7ded9;border-radius:14px;margin:18px 0}
+#cards,.plots{display:grid;gap:18px;grid-template-columns:repeat(3,1fr)}
+#cards div{padding:15px 18px;background:white;border-top:4px solid var(--c)}
+#cards strong{font-size:26px;display:block;letter-spacing:-.6px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:28px 0 0}
+button,select{border-radius:8px;border:1px solid #c0cecd;padding:7px 14px;font:inherit;background:#fff;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#133844;color:white;border-color:#133844}
+.plots{grid-template-columns:1fr 1fr;gap:34px}
+.plots label{display:block;font-weight:600;margin-bottom:6px}
+.track{background:#f3f5f5;position:relative;height:16px;border-radius:3px}
+.fill{height:100%;background:var(--c);border-radius:3px}
+.marker{position:absolute;top:-3px;height:22px;border-left:2px dashed #35474d}
+.value{display:flex;justify-content:space-between;gap:8px;margin:18px 0 6px;font-size:14px}
+.wrap{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap;font-size:14px}
+th,td{padding:9px 10px;border-bottom:1px solid #dce3e2}
+th{font-size:12px;color:#54666d}
+td:nth-child(2),th:nth-child(2){text-align:left}
+tr.selected{background:#f2f7f5}
+small{display:block;margin-top:14px}
+@media(max-width:720px){#cards,.plots{grid-template-columns:1fr;gap:10px}section{padding:16px}.plots{gap:24px}header{font-size:13px}}
+</style>
+<main>
+<header><b>PageRoost / M5</b><span>WSL2 pilot · 8 GiB fleet · swap disabled</span></header>
+<h1>Concurrent coding sessions</h1>
+<p id="caption"></p>
+<p id="follow" hidden></p>
+<div id="cards"></div>
+<div class="controls" id="levels">Sessions</div>
+<section>
+<div class="plots">
+<div>
+<label for="memory">Fleet memory · GiB</label>
+<select id="memory"><option value="mean_mib">Window mean</option><option value="idle_mib">Before wake</option><option value="peak_mib">Sampled peak</option><option value="anon_mib">Anonymous mean</option><option value="file_mib">File mean</option></select>
+<div id="mem"></div>
+</div>
+<div>
+<label for="time">Scheduled build latency · ms</label>
+<select id="time"><option value="p99_ms">All builds · p99</option><option value="wake_p99_ms">After wait · p99</option><option value="steady_p99_ms">Other builds · p99</option><option value="p50_ms">All builds · median</option></select>
+<div id="lat"></div>
+</div>
+</div>
+<small id="legend"></small>
+</section>
+<section>
+<h2>All measured levels</h2>
+<div class="wrap">
+<table>
+<thead><tr><th>VMs</th><th>Policy</th><th>Mean GiB</th><th>vs stock¹</th><th>vs native¹</th><th>Builds</th><th>p99 ms</th><th>Worst run²</th><th>Pass</th></tr></thead>
+<tbody id="rows"></tbody></table>
+</div>
+<small>¹ Mean fleet memory saved at the same session count. Negative values indicate higher use. ² Worst per-run p99 in milliseconds. A level passes only when every run meets the budget. The highest passing level is a tested point, with no inference about untested counts.</small>
+</section>
+<p>Each microVM has one vCPU and 2 GiB of configured RAM. Half the guests run only coding tools. The rest read a cache fixture or release a 768 MiB allocation during setup. Each cycle includes eight incremental builds per guest. Times include queueing and restoration.</p>
+<p>Nearest-rank p99 equals the slowest observation below 100 builds. Short runs on a shared WSL host give a preliminary comparison. Failed levels receive no latency or memory estimate. The table omits comparisons with a failed baseline.</p>
+</main>
+<script>
+const data = __DATA__;
+const el=id=>document.getElementById(id);
+const arms=["A","B","F"], labels={A:"Stock Firecracker",B:"Native reporting",F:"PageRoost M4"};
+const colors={A:"#667886",B:"#007c78",F:"#b34b29"};
+const fmt=(n,p=1)=>n==null?"—":Number(n).toFixed(p);
+const pct=n=>n==null?"—":fmt(n)+"%";
+const budget=data.budget_ms;
+if(data.follow_up){
+ const failed=data.follow_up.filter(r=>r.status==="failed")
+   .map(r=>labels[r.arm]+" at "+r.sessions+" sessions").join(", ");
+ el("follow").textContent="An interrupted follow-up failed for "+failed+
+   ". These figures cover the first screen only. Capacity remains unconfirmed.";
+ el("follow").hidden=false;
+}
+el("caption").textContent="Tested "+data.levels.join(", ").replace(/, ([^,]+)$/," and $1")+" concurrent sessions. "+
+ (budget===null?"No eight-session reference for the budget.":"The build p99 budget is "+fmt(budget)+" ms, 10% above the median native eight-session p99.");
+el("cards").innerHTML=arms.map(a=>{
+ const pass=data.passing?.[a];
+ const count=pass?.length ? Math.max(...pass)+" sessions" : pass?"None":"Unrated";
+ return '<div style="--c:'+colors[a]+'"><b>'+labels[a]+'</b><strong>'+count+'</strong>Highest level within budget</div>';
+}).join("");
+let selected=Math.max(...data.levels);
+el("levels").innerHTML+=data.levels.map(n=>'<button type="button" data-n="'+n+'">'+n+'</button>').join("");
+function bars(rows,key,unit,factor,mark){
+ const max=Math.max(mark||0,...data.rows.filter(r=>!r.failures).map(r=>r[key]))*1.04;
+ return rows.map(r=>r.failures?'<div class="value">'+labels[r.arm]+'<b>Failed</b></div><div class="track"></div>':'<div class="value">'+labels[r.arm]+'<b>'+fmt(r[key]/factor,unit==="GiB"?2:1)+' '+unit+'</b></div>'+
+ '<div class="track"><div class="fill" style="--c:'+colors[r.arm]+';width:'+100*r[key]/max+'%"></div>'+
+ (mark?'<div class="marker" style="left:'+100*mark/max+'%"></div>':'')+'</div>').join("");
+}
+function draw(){
+ const group=data.rows.filter(r=>r.sessions===selected);
+ const metric=el("time").value, line=metric==="p99_ms"?budget:null;
+ el("mem").innerHTML=bars(group,el("memory").value,"GiB",1024,null);
+ el("lat").innerHTML=bars(group,metric,"ms",1,line);
+ const valid=group.find(r=>!r.failures);
+ el("legend").textContent=(valid?valid.builds+" builds per completed policy, including "+valid.wakes+" after waits. ":"No complete policies. ")+
+ (line?"The dashed line marks the p99 budget. ":"")+
+ (group.some(r=>r.cap_events)?"The fleet hit the memory cap during setup or measurement. Cache eviction affects the comparison.":"No memory cap hits in completed trials.");
+ el("rows").innerHTML=data.rows.map(r=>'<tr class="'+(r.sessions===selected?"selected":"")+'">'+
+ [r.sessions,labels[r.arm],r.failures?"—":fmt(r.mean_mib/1024,2),pct(r.saved_vs_stock_pct),pct(r.saved_vs_reporting_pct),r.builds??"—",fmt(r.p99_ms),fmt(r.worst_trial_p99_ms),r.failures?"Failed":r.passes===null?"—":r.passes?"Yes":"No"].map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("");
+ for(const b of el("levels").querySelectorAll("button"))b.setAttribute("aria-pressed",Number(b.dataset.n)===selected);
+}
+el("levels").onclick=e=>{if(e.target.dataset.n){selected=Number(e.target.dataset.n);draw()}};
+el("memory").onchange=el("time").onchange=draw;
+draw();
+</script>
+</html>

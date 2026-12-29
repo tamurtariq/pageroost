@@ -25,24 +25,58 @@ struct Slot {
     cid: u32,
     name: &'static str,
 }
-const FIRST: Slot = Slot {
-    base: "/srv/pageroost-m1",
-    root: "/srv/pageroost-m1/firecracker/m1/root",
-    uid: 61123,
-    cid: 52,
-    name: "m1",
-};
+// Fixed identifiers keep paths, vsock CIDs and credentials outside caller control.
+macro_rules! fleet_slot {
+    ($n:literal) => {
+        Slot {
+            base: concat!("/srv/pageroost-m", stringify!($n)),
+            root: concat!(
+                "/srv/pageroost-m",
+                stringify!($n),
+                "/firecracker/m",
+                stringify!($n),
+                "/root"
+            ),
+            uid: 61122 + $n,
+            cid: 51 + $n,
+            name: concat!("m", stringify!($n)),
+        }
+    };
+}
+const SLOTS: [Slot; 8] = [
+    fleet_slot!(1),
+    fleet_slot!(2),
+    fleet_slot!(3),
+    fleet_slot!(4),
+    fleet_slot!(5),
+    fleet_slot!(6),
+    fleet_slot!(7),
+    fleet_slot!(8),
+];
+const FIRST: Slot = SLOTS[0];
+
 fn slot(id: &str) -> Result<Slot> {
-    match id {
-        "m1" => Ok(FIRST),
-        "m2" => Ok(Slot {
-            base: "/srv/pageroost-m2",
-            root: "/srv/pageroost-m2/firecracker/m2/root",
-            uid: 61124,
-            cid: 53,
-            name: "m2",
-        }),
-        _ => bail!("unknown slot {id}"),
+    SLOTS
+        .iter()
+        .copied()
+        .find(|s| s.name == id)
+        .with_context(|| format!("unknown slot {id}"))
+}
+
+#[cfg(test)]
+#[test]
+fn isolated_slots() {
+    use std::collections::HashSet;
+    let mut uids = HashSet::new();
+    let mut cids = HashSet::new();
+    for n in 1..=8 {
+        let s = slot(&format!("m{n}")).unwrap();
+        assert!(uids.insert(s.uid) && cids.insert(s.cid));
+        assert_eq!(s.base, format!("/srv/pageroost-m{n}"));
+        assert_eq!(s.root, format!("{}/firecracker/m{n}/root", s.base));
+    }
+    for malformed in ["m0", "m9", "m01", "../m1", "m1/", "m-2", ""] {
+        assert!(slot(malformed).is_err());
     }
 }
 const FC: &str = "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a";
