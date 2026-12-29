@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost · M3 · Idle memory and build latency</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f5f7f6;color:#173337;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1080px;padding:34px 4% 72px}header{border-bottom:2px solid;padding:0 0 14px;text-transform:uppercase;font-weight:700;font-size:13px;letter-spacing:.14em}
+h1{font-size:clamp(28px,4vw,49px);line-height:1.1;letter-spacing:-.045em;margin:30px 0 16px}h2{font-size:20px;margin:0 0 12px;letter-spacing:-.02em}
+p{max-width:810px;margin:12px 0;color:#435c61}small{display:block;color:#456268;font-size:14px;margin-top:10px}
+section{background:white;border:1px solid #d5dfdc;border-radius:12px;padding:21px;margin-top:18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.tools,#legend{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+select{font:inherit;color:inherit;background:white;border:1px solid #8ca7aa;padding:8px;border-radius:6px}
+#legend{font-weight:650;margin:16px 0}svg{display:block;width:100%}#readout{background:#eef4f3;padding:10px;border-radius:6px}
+#comparison{display:flex;gap:14px;flex-wrap:wrap;margin-top:18px}
+#comparison div{flex:1;min-width:154px;padding:12px 14px;border-left:3px solid #37806a;background:#f2f7f5}
+#comparison b{display:block;font-size:24px;font-weight:650;letter-spacing:-.035em}
+#comparison small{margin:0}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:right;border-bottom:1px solid #e1e8e7;padding:9px 6px;white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:#486467}button{font:inherit;text-decoration:underline;background:none;border:0;padding:0;color:#166053;cursor:pointer}b{color:#173337}
+@media(max-width:740px){.grid{grid-template-columns:1fr;gap:0}section{padding:12px}main{padding:24px 3%}}
+</style>
+<main><header>PageRoost &nbsp; / &nbsp; M3 &nbsp; / &nbsp; WSL2 pilot</header>
+<h1>Idle memory and the cost of waking up</h1>
+<p>Two 2 GiB Firecracker guests ran alongside each other. Host charge counts each guest’s supervisor, VMM and private image cache. Build latency starts at the scheduled arrival and includes any wait for capacity to return.</p>
+<section>
+<div class="tools"><label>Pair <select id="pair" aria-label="Pair"></select></label>
+<label>View <select id="metric"><option>Host charge · MiB</option><option>Build latency · ms</option></select></label></div>
+<div id="comparison"></div>
+<div id="legend"></div>
+<svg viewBox="0 0 940 345" id="chart" role="img" aria-label="Time series for both sessions"></svg>
+<div id="readout"></div>
+<small id="detail"></small>
+</section>
+<div class="grid">
+<section><h2>Host memory · MiB</h2><div class="scroll"><table id="memory"></table></div>
+<small>Mean uses 250 ms samples weighted by elapsed time. Idle is the final second before each scheduled wake or window end. Peak is the highest observed sample.</small></section>
+<section><h2>Build latency · ms</h2><div class="scroll"><table id="latency"></table></div>
+<small>Guest is median execution time inside the VM. Restore is median time to confirm a zero target and an actual balloon at most 16 MiB. These medians cannot be added.</small></section>
+</div>
+<section><h2>All measured pairs</h2><div class="scroll"><table id="all"></table></div>
+<small id="notes"></small>
+<p>A is stock with no balloon. B enables native reporting. C inflates on declared waits. D uses a quiet timer. E also checks guest file cache before inflating. Each comparison uses the same VM image. A lower charge after release does not imply a lower peak.</p></section>
+</main>
+<script>
+const {jobs,omitted}=/*DATA*/;
+const el=id=>document.getElementById(id),pick=el("pair"),plot=el("chart"),metric=el("metric");
+const color={A:"#465781",B:"#265aae",C:"#ad4e24",D:"#863fa2",E:"#007764",S:"#6b6a35"};
+const nameOf={A:"Stock",B:"Reporting",C:"Declared",D:"Timer",E:"Adaptive",S:"Shadow"};
+const explain={natural:"Coding alone. Search and edit precede the next build.",mixed:"M2 coding trace with a 768 MiB temporary allocation. Search is the first tool after the wait.",wake:"Incremental builds start immediately after a 3.6 second edit-to-build interval. Tests verify every edited value.",cache:"Synthetic cache pressure from reading an extra 1,088 MiB sparse file. Build is the first command after idle.",unlabelled:"M2 mixed trace with no declared waits. Only the timer can trigger."};
+const format=v=>v==null?"—":v.toFixed(1);
+function table(id,headers,rows){
+ el(id).innerHTML="<tr>"+headers.map(h=>"<th>"+h+"</th>").join("")+"</tr>"+rows.map(r=>"<tr>"+r.map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("");
+}
+const names=Object.keys(jobs);
+names.forEach(n=>pick.add(new Option(n,n)));
+pick.value=names.find(n=>jobs[n].trace==="cache")||names[0];
+table("all",["Pair","Arm","Mean MiB","Idle MiB","Inflations","Builds","Median ms","p95 ms"],names.flatMap(n=>jobs[n].summary.map(r=>['<button data-name="'+n+'">'+n+'</button>',r.arm,format(r.mean_mib),format(r.idle_mib),r.inflations,r.builds,format(r.build_ms),format(r.p95_ms)])));
+el("all").onclick=e=>{if(e.target.dataset.name){pick.value=e.target.dataset.name;draw();pick.focus();}};
+el("notes").textContent="One paired window per row group. Small samples make p95 sensitive to individual builds. "+(omitted.length?"Excluded for uneven shared file charges — "+omitted.join(", "):"");
+function draw(){
+ const {trace,summary,series,duration}=jobs[pick.value],lat=metric.selectedIndex===1,key=lat?"builds":"points";
+ const [base,active]=[...summary].sort((a,b)=>a.arm.localeCompare(b.arm));
+ const deltas=[["mean_mib","Mean charge","MiB"],["idle_mib","Late idle","MiB"],["build_ms","Median build","ms"]];
+ el("comparison").innerHTML=deltas.filter(([k])=>base[k]!=null).map(([k,label,unit])=>{
+   const d=active[k]-base[k],signed=v=>(v>0?"+":"")+v.toFixed(2);
+   return '<div>'+label+'<b>'+signed(d)+' '+unit+'</b><small>'+active.arm+' vs '+base.arm+' · '+signed(d/base[k]*100)+'%</small></div>';
+ }).join("");
+ el("legend").innerHTML=summary.map(r=>'<span style="color:'+color[r.arm]+'">'+r.arm+' · '+nameOf[r.arm]+'</span>').join("");
+ el("detail").textContent=explain[trace]+" Shading marks actual positive target intervals. Move across the plot to inspect the nearest observations.";
+ table("memory",["Arm","Mean","Idle","Peak","VMM PSS"],summary.map(r=>[r.arm,...[r.mean_mib,r.idle_mib,r.peak_mib,r.pss_mib].map(format)]));
+ table("latency",["Arm","Builds","Median","Guest","Restore"],summary.map(r=>[r.arm,r.builds,...[r.build_ms,r.guest_build_ms,r.restore_ms].map(format)]));
+ const limit=(lat?50:250)*Math.ceil(Math.max(...series.flatMap(s=>s[key].map(p=>p[1])))/(lat?50:250));
+ const x=t=>67+t*845/duration,y=v=>298-261*v/limit;
+ let svg='<g font-family="system-ui" font-size="15" fill="#50646b"><text x="4" y="19">'+(lat?"ms":"MiB")+'</text>';
+ for(let i=0;i<=4;i++){
+  let v=limit*i/4;
+  svg+='<path stroke="#d6e3e1" d="M67 '+y(v)+'H912"/><text text-anchor="end" x="57" y="'+(y(v)+5)+'">'+v+'</text>';
+  svg+='<text text-anchor="middle" x="'+x(duration*i/4)+'" y="329">'+duration*i/4+'s</text>';
+ }
+ for(const s of series){
+  for(const [a,b] of s.spans)svg+='<rect x="'+x(Math.max(0,a))+'" y="37" width="'+Math.max(0,x(Math.min(duration,b))-x(Math.max(0,a)))+'" height="261" fill="'+color[s.arm]+'" opacity=".08"/>';
+  svg+='<polyline stroke="'+color[s.arm]+'" stroke-width="3" fill="none" points="'+s[key].map(([t,v])=>x(t)+','+y(v)).join(" ")+'"/>';
+  if(lat)for(const [t,v] of s[key])svg+='<circle cx="'+x(t)+'" cy="'+y(v)+'" r="4" fill="'+color[s.arm]+'"/>';
+ }
+ plot.innerHTML=svg+'<path id="cursor" stroke="#748c8e" stroke-dasharray="4 4" d="M0 37V298"/></g>';
+ function show(t){
+  el("cursor").setAttribute("transform","translate("+x(t)+" 0)");
+  el("readout").textContent=series.map(s=>{
+    const [at,v]=s[key].reduce((a,b)=>Math.abs(a[0]-t)<Math.abs(b[0]-t)?a:b);
+    return s.arm+"  "+format(v)+(lat?" ms":" MiB")+" at "+format(at)+" s";
+  }).join("     ·     ");
+ }
+ show(trace==="cache"?11:duration/2);
+ plot.onpointermove=e=>show(Math.max(0,Math.min(duration,((e.clientX-plot.getBoundingClientRect().left)*940/plot.clientWidth-67)*duration/845)));
+}
+pick.onchange=metric.onchange=draw;draw();
+</script></html>

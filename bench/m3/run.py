@@ -115,11 +115,22 @@ def replay(vm, steps, start, out):
     return epoch
 
 
+def warm_sources(cache):
+    # Read the shared files in the observer before any VM leaf can fault them in.
+    for directory, files in (("image", ("vmlinux","rootfs.ext4","work.ext4","image-id")),
+                             ("bin", ("firecracker","jailer"))):
+        for name in files:
+            with (cache/directory/name).open("rb") as f:
+                while f.read(1024*1024):
+                    pass
+
+
 def block(args, trace, order, n, seed=5):
     out = args.out/f"{trace}-{seed}-{order}"
     out.mkdir()
     steps, duration = zip(*(plan(trace,i,n,seed) for i in range(2)))
     check(m2.available() > 8*1024*MIB, "insufficient host memory")
+    warm_sources(args.cache)
     print(out.name, duration[0], "seconds", flush=True)
     with m2.fleet() as parent, contextlib.ExitStack() as stack:
         vms = []
@@ -195,5 +206,7 @@ if __name__=="__main__":
     for trial in args.trials:
         name,arms,count,*seeds=trial.split(":")
         check(name in ("natural","mixed","unlabelled","wake","cache") and
-              len(arms)==2 and 1<=int(count)<=100, "bad trial")
+              len(arms)==len(set(arms))==2 and set(arms)<=POLICIES.keys() and
+              1<=int(count)<=100 and len(seeds)<=1 and
+              (name in ("wake","cache") or int(count)==1), "bad trial")
         block(args,name,arms,int(count),int(seeds[0]) if seeds else 5)

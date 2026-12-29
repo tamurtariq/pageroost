@@ -3,6 +3,10 @@ check:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
     python3 -m unittest discover -s bench/m2
+    python3 -m unittest discover -s bench/m3
+
+adaptive-guest:
+    bash scripts/m3-build.sh
 
 coding-guest:
     bash scripts/m2-build.sh

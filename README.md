@@ -1,8 +1,16 @@
 # PageRoost
 
-**M2 · Run stateful commands in Firecracker microVMs**
+**M3 · Reclaim idle guest memory and measure the next build**
 
-PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The two-session pilot compares stock Firecracker with native free-page reporting. The adaptive controller is planned for M3.
+PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M3 pilot results](docs/m3-results.md) cover idle memory, build latency, and restoration time. Follow the [M3 runbook](docs/m3.md) to reproduce the experiment. The controller is opt-in.
+
+```bash
+bash scripts/m3-build.sh
+sudo "${CARGO_TARGET_DIR:-target}/release/pageroost" create --profile offline-coding-v1 \
+  --cache "${PAGEROOST_M3_CACHE:-$HOME/.cache/pageroost-m3}" --mode reporting --policy adaptive
+```
 
 In the [WSL2 pilot](docs/m2-results.md), reporting reduced mean host charge by **0.08% for coding alone** and **34.74% with a temporary 768 MiB allocation**. Peak charge barely changed.
 
@@ -54,13 +62,14 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 | Document | Use it to |
 | --- | --- |
+| [M3 runbook](docs/m3.md) | Exercise the controller, repeat the baseline comparisons and inspect recovery |
 | [M2 operator guide](docs/m2.md) | Run the coding workload, paired controls, timeline and fault suite |
 | [Implementation sequence](docs/implementation.md) | Assign milestones, build the Cargo workspace and check each merge gate |
 | [Runtime design](docs/architecture.md) | Implement the VM lifecycle, guest protocol and memory policy |
 | [Benchmark contract](docs/benchmark.md) | Reproduce the comparison, calculate capacity and interpret failures |
 | [Experiment settings](bench/mvp.toml) | Review exact starting values, replay order and acceptance criteria |
 
-The short WSL pilot covers upstream behavior. The full capacity protocol requires a dedicated reference machine.
+The WSL pilots cover two sessions at a time. The full capacity protocol requires a dedicated reference machine.
 
 ## Release decision
 
