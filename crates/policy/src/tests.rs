@@ -1,6 +1,57 @@
 use super::{Decision::*, *};
 
 #[test]
+fn tuning_never_relaxes_m3_bounds() {
+    assert_eq!(Limits::new(1024, 3000), Ok(Limits::M3));
+    for (cap, idle) in [
+        (64, 5000),
+        (700, 6000),
+        (1088, 5000),
+        (832, 2999),
+        (832, 30000),
+    ] {
+        assert!(Limits::new(cap, idle).is_err());
+    }
+}
+
+#[test]
+fn adaptive_limits_preserve_the_reserve_and_check_the_actual_cap() {
+    for (cap, idle, available, file, expected) in [
+        (832, 5000, 1960, 1370, Inflate(832)),
+        (704, 6000, 1960, 1370, Inflate(704)),
+        (832, 5000, 1100, 800, Inflate(704)),
+        (704, 6000, 1960, 1256, Hold("free_headroom")),
+        (832, 5000, 450, 300, Hold("reserve")),
+    ] {
+        let mut p = Policy::adaptive(2048, Limits::new(cap, idle).unwrap());
+        p.begin(0, 1);
+        for t in (1000..=idle).step_by(1000) {
+            p.probe(t, Some(available), file, false);
+        }
+        assert_eq!(p.tick(idle - 1, 0, 0), Hold("cooling"));
+        assert_eq!(p.tick(idle, 0, 0), expected);
+        assert_eq!(p.arrive(), matches!(expected, Inflate(_)));
+        assert_eq!(p.tick(idle + 250, 0, 0), Hold("unlabelled"));
+    }
+}
+
+#[test]
+fn short_or_interrupted_wait_never_inflates() {
+    let mut p = Policy::adaptive(2048, Limits::new(832, 5000).unwrap());
+    p.begin(0, 1);
+    p.probe(2000, Some(1960), 1370, false);
+    p.probe(3000, Some(1960), 1370, false);
+    assert_eq!(p.tick(3600, 0, 0), Hold("cooling"));
+    assert!(!p.end(1));
+    p.begin(4000, 2);
+    p.probe(7000, Some(1960), 1370, true);
+    p.probe(8000, Some(1960), 1370, false);
+    p.probe(9000, Some(1960), 1370, false);
+    assert_eq!(p.tick(9000, 0, 0), Hold("cooling"));
+    assert!(!p.arrive());
+}
+
+#[test]
 fn adaptive_needs_consistent_cache_pressure() {
     for (first, second, expected) in [
         (285, 285, Decision::Hold("free_headroom")),

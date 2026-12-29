@@ -164,7 +164,7 @@ class VM:
 
 
 @contextlib.contextmanager
-def launch(cli, cache, parent, slot, arm, *, policy="off", vm_type=VM):
+def launch(cli, cache, parent, slot, arm, *, policy="off", vm_type=VM, adaptive=None):
     base = Path(f"/srv/pageroost-{slot}")
     check(not base.exists(), f"{slot} in use")
     leaf = parent/slot
@@ -174,8 +174,11 @@ def launch(cli, cache, parent, slot, arm, *, policy="off", vm_type=VM):
         # Enter the leaf before staging images. Never move the observer or other services.
         with (leaf/"cgroup.procs").open("w") as group:
             fd = group.fileno()
+            extra = [] if adaptive is None else [
+                "--max-balloon-mib", str(adaptive["max_balloon_mib"]),
+                "--idle-ms", str(adaptive["idle_ms"])]
             owner = subprocess.Popen([cli, "create", "--id", slot, "--cache", cache,
-                                      "--profile", "offline-coding-v1", "--mode", MODES[arm], "--policy", policy],
+                                      "--profile", "offline-coding-v1", "--mode", MODES[arm], "--policy", policy, *extra],
                                      stdout=subprocess.PIPE, text=True, pass_fds=(fd,),
                                      preexec_fn=lambda: os.write(fd, b"0"))
         with selectors.DefaultSelector() as sel:

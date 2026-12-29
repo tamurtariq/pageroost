@@ -8,6 +8,9 @@ check:
 adaptive-guest:
     bash scripts/m3-build.sh
 
+m4-session:
+    bash scripts/m4-session.sh
+
 coding-guest:
     bash scripts/m2-build.sh
 

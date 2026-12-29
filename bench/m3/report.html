@@ -21,6 +21,9 @@ select{font:inherit;color:inherit;background:white;border:1px solid #8ca7aa;padd
 <main><header>PageRoost &nbsp; / &nbsp; M3 &nbsp; / &nbsp; WSL2 pilot</header>
 <h1>Idle memory and the cost of waking up</h1>
 <p>Two 2 GiB Firecracker guests ran alongside each other. Host charge counts each guest’s supervisor, VMM and private image cache. Build latency starts at the scheduled arrival and includes any wait for capacity to return.</p>
+<section><h2>Paired comparisons</h2>
+<div class="scroll"><table id="groups"></table></div>
+<small>Each pair compares two policies under the same schedule. Memory averages cover equal windows. Build and restore medians pool individual observations. Late idle covers the final second before a scheduled wake. Select a pair below for the timeline.</small></section>
 <section>
 <div class="tools"><label>Pair <select id="pair" aria-label="Pair"></select></label>
 <label>View <select id="metric"><option>Host charge · MiB</option><option>Build latency · ms</option></select></label></div>
@@ -41,16 +44,18 @@ select{font:inherit;color:inherit;background:white;border:1px solid #8ca7aa;padd
 <p>A is stock with no balloon. B enables native reporting. C inflates on declared waits. D uses a quiet timer. E also checks guest file cache before inflating. Each comparison uses the same VM image. A lower charge after release does not imply a lower peak.</p></section>
 </main>
 <script>
-const {jobs,omitted}=/*DATA*/;
+const {jobs,omitted,grouped,limits}=/*DATA*/;
 const el=id=>document.getElementById(id),pick=el("pair"),plot=el("chart"),metric=el("metric");
-const color={A:"#465781",B:"#265aae",C:"#ad4e24",D:"#863fa2",E:"#007764",S:"#6b6a35"};
+const color={A:"#465781",B:"#265aae",C:"#ad4e24",D:"#863fa2",E:"#007764",S:"#6b6a35",F:"#a9490e",G:"#734aa0",H:"#43626a",I:"#86501e"};
 const nameOf={A:"Stock",B:"Reporting",C:"Declared",D:"Timer",E:"Adaptive",S:"Shadow"};
+for(const [k,[cap,idle]] of Object.entries(limits))nameOf[k]=(k==="E"?"M3 · ":"")+cap+" MiB / "+idle/1000+" s";
 const explain={natural:"Coding alone. Search and edit precede the next build.",mixed:"M2 coding trace with a 768 MiB temporary allocation. Search is the first tool after the wait.",wake:"Incremental builds start immediately after a 3.6 second edit-to-build interval. Tests verify every edited value.",cache:"Synthetic cache pressure from reading an extra 1,088 MiB sparse file. Build is the first command after idle.",unlabelled:"M2 mixed trace with no declared waits. Only the timer can trigger."};
 const format=v=>v==null?"—":v.toFixed(1);
 function table(id,headers,rows){
  el(id).innerHTML="<tr>"+headers.map(h=>"<th>"+h+"</th>").join("")+"</tr>"+rows.map(r=>"<tr>"+r.map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("");
 }
 const names=Object.keys(jobs);
+table("groups",["Trace","Pair","Policy","Mean MiB","Idle MiB","Build ms","Restore ms","Builds"],grouped.map(r=>[r.trace,r.pair,r.arm+" · "+nameOf[r.arm],format(r.mean_mib),format(r.idle_mib),format(r.build_ms),format(r.restore_ms),r.builds]));
 names.forEach(n=>pick.add(new Option(n,n)));
 pick.value=names.find(n=>jobs[n].trace==="cache")||names[0];
 table("all",["Pair","Arm","Mean MiB","Idle MiB","Inflations","Builds","Median ms","p95 ms"],names.flatMap(n=>jobs[n].summary.map(r=>['<button data-name="'+n+'">'+n+'</button>',r.arm,format(r.mean_mib),format(r.idle_mib),r.inflations,r.builds,format(r.build_ms),format(r.p95_ms)])));

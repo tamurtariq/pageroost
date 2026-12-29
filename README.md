@@ -1,15 +1,14 @@
 # PageRoost
 
-**M3 · Reclaim idle guest memory and measure the next build**
+**M4 · Tune idle memory reclamation for faster builds**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
 
-The [M3 pilot results](docs/m3-results.md) cover idle memory, build latency, and restoration time. Follow the [M3 runbook](docs/m3.md) to reproduce the experiment. The controller is opt-in.
+The [M4 pilot](docs/m4.md) compares smaller balloon targets and longer idle intervals against the [M3 controller](docs/m3-results.md). The selected opt-in preset caps inflation at **832 MiB after 5 seconds**. On the cache-heavy trace it cut median time to the next build from 314.5 to 208.7 ms, while using 161 MiB more host memory in late idle. Native reporting remains the default.
 
 ```bash
 bash scripts/m3-build.sh
-sudo "${CARGO_TARGET_DIR:-target}/release/pageroost" create --profile offline-coding-v1 \
-  --cache "${PAGEROOST_M3_CACHE:-$HOME/.cache/pageroost-m3}" --mode reporting --policy adaptive
+bash scripts/m4-session.sh m1
 ```
 
 In the [WSL2 pilot](docs/m2-results.md), reporting reduced mean host charge by **0.08% for coding alone** and **34.74% with a temporary 768 MiB allocation**. Peak charge barely changed.
@@ -62,6 +61,7 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 | Document | Use it to |
 | --- | --- |
+| [M4 results and runbook](docs/m4.md) | Compare memory, build latency and restoration across adaptive settings |
 | [M3 runbook](docs/m3.md) | Exercise the controller, repeat the baseline comparisons and inspect recovery |
 | [M2 operator guide](docs/m2.md) | Run the coding workload, paired controls, timeline and fault suite |
 | [Implementation sequence](docs/implementation.md) | Assign milestones, build the Cargo workspace and check each merge gate |

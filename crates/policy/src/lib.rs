@@ -1,9 +1,39 @@
-//! M3 v1. All timestamps are monotonic milliseconds in the same boot.
+//! All timestamps are monotonic milliseconds in the same boot.
 pub const TICK: u64 = 250;
 pub const PROBE: u64 = 1000;
 pub const WAKE: u64 = 2000;
 pub const POLL: u64 = 20;
 pub const TOLERANCE: u64 = 16;
+const WAIT_TTL: u64 = 30000;
+
+/// Additional limits can only reduce the M3 target or delay eligibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    cap_mib: u64,
+    idle_ms: u64,
+}
+impl Limits {
+    pub const M3: Self = Self {
+        cap_mib: 1024,
+        idle_ms: 3000,
+    };
+
+    pub fn new(cap_mib: u64, idle_ms: u64) -> Result<Self, &'static str> {
+        if !(128..=Self::M3.cap_mib).contains(&cap_mib) || !cap_mib.is_multiple_of(64) {
+            return Err("max-balloon-mib must be a multiple of 64 in 128..=1024");
+        }
+        if !(Self::M3.idle_ms..=WAIT_TTL - TICK).contains(&idle_ms) {
+            return Err("idle-ms must be in 3000..=29750");
+        }
+        Ok(Self { cap_mib, idle_ms })
+    }
+    pub fn cap_mib(self) -> u64 {
+        self.cap_mib
+    }
+    pub fn idle_ms(self) -> u64 {
+        self.idle_ms
+    }
+}
 
 pub fn target(ram: u64, available: u64) -> u64 {
     let cap = ram.saturating_sub(768).min(ram / 2);
@@ -38,6 +68,7 @@ struct Inflation {
 #[derive(Debug)]
 pub struct Policy {
     mode: Mode,
+    limits: Limits,
     ram: u64,
     epoch: u64,
     until: Option<u64>,
@@ -47,9 +78,16 @@ pub struct Policy {
     flight: Option<Inflation>,
 }
 impl Policy {
+    pub fn adaptive(ram: u64, limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::new(Mode::Adaptive, ram)
+        }
+    }
     pub fn new(mode: Mode, ram: u64) -> Self {
         Self {
             mode,
+            limits: Limits::M3,
             ram,
             epoch: 0,
             until: None,
@@ -72,7 +110,7 @@ impl Policy {
         if self.until.is_none_or(|t| t <= now) && self.flight.is_none() {
             self.reset(Some(now));
         }
-        self.until = Some(now.saturating_add(30000));
+        self.until = Some(now.saturating_add(WAIT_TTL));
     }
     pub fn end(&mut self, epoch: u64) -> bool {
         if self.mode == Mode::Timer || self.epoch != epoch || self.until.is_none() {
@@ -168,14 +206,18 @@ impl Policy {
         if self.attempted {
             return Hold("spent");
         }
-        if now.saturating_sub(since) < 3000 {
+        if now.saturating_sub(since) < self.limits.idle_ms {
             return Hold("cooling");
         }
         self.attempted = true;
         if requested != 0 || actual != 0 {
             return Hold("not_zero");
         }
-        let amount = target(self.ram, a.min(b));
+        let mut amount = target(self.ram, a.min(b));
+        if self.mode == Mode::Adaptive {
+            // Test headroom against the smaller amount we would actually request.
+            amount = amount.min(self.limits.cap_mib);
+        }
         if amount == 0 {
             return Hold("reserve");
         }

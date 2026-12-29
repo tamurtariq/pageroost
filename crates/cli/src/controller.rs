@@ -2,7 +2,7 @@
 //! outside the VMM jail. A disconnected client never causes a command retry.
 use crate::transport::{self, Stats, job, patch, stats};
 use anyhow::{Context, Result, bail, ensure};
-use pr_policy::{Decision, Mode, POLL, PROBE, Policy, TICK, TOLERANCE, WAKE};
+use pr_policy::{Decision, Limits, Mode, POLL, PROBE, Policy, TICK, TOLERANCE, WAKE};
 use pr_protocol::{Action, Job, Op, Outcome, Reply, VERSION, receive, send};
 use serde_json::{Value, json};
 #[cfg(test)]
@@ -38,6 +38,26 @@ pub enum Control {
     Declared,
     Adaptive,
     Timer,
+}
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub policy: Control,
+    pub limits: Limits,
+}
+impl Config {
+    pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
+        ensure!(
+            policy == Control::Adaptive || (cap.is_none() && idle.is_none()),
+            "--max-balloon-mib and --idle-ms require --policy adaptive"
+        );
+        let limits = Limits::new(
+            cap.unwrap_or(Limits::M3.cap_mib()),
+            idle.unwrap_or(Limits::M3.idle_ms()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        Ok(Self { policy, limits })
+    }
 }
 fn ns() -> u64 {
     let mut t = libc::timespec {
@@ -91,9 +111,10 @@ impl<'a> Actor<'a> {
         base: &Path,
         root: &'a Path,
         hello: &'a Reply,
-        control: Control,
+        config: Config,
         device: bool,
     ) -> Result<Self> {
+        let control = config.policy;
         let mode = match control {
             Control::Off => bail!("controller disabled"),
             Control::Declared => Mode::Declared,
@@ -115,7 +136,11 @@ impl<'a> Actor<'a> {
             control,
             listener,
             log,
-            policy: Policy::new(mode, 2048),
+            policy: if mode == Mode::Adaptive {
+                Policy::adaptive(2048, config.limits)
+            } else {
+                Policy::new(mode, 2048)
+            },
             next_tick: 0,
             next_probe: 0,
             last: Stats::default(),

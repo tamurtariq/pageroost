@@ -1,4 +1,4 @@
-use crate::controller::{Actor, Control, submit};
+use crate::controller::{Actor, Config, Control, submit};
 use crate::transport::{Mode, configure, job, ready, request, verify};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -71,6 +71,12 @@ enum Action {
         mode: Mode,
         #[arg(long, value_enum, default_value = "off")]
         policy: Control,
+        /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
+        #[arg(long)]
+        max_balloon_mib: Option<u64>,
+        /// Adaptive quiet interval before reclaim (3000..29750 ms).
+        #[arg(long)]
+        idle_ms: Option<u64>,
         #[arg(long,default_value=PROFILE)]
         profile: String,
         #[arg(long)]
@@ -294,8 +300,9 @@ fn boot(
     timeout: Duration,
     profile: &str,
     mode: Mode,
-    policy: Control,
+    config: Config,
 ) -> Result<String> {
+    let policy = config.policy;
     let slot = jail.slot;
     let root = Path::new(slot.root);
     let expected = jail.prepare(cache)?;
@@ -345,7 +352,7 @@ fn boot(
             Path::new(slot.base),
             root,
             &health,
-            policy,
+            config,
             mode != Mode::Stock,
         )?)
     } else {
@@ -353,7 +360,9 @@ fn boot(
     };
     println!(
         "{}",
-        json!({"id":slot.name,"policy":format!("{policy:?}"),"cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
+        json!({"id":slot.name,"policy":format!("{policy:?}"),
+            "adaptive":(policy==Control::Adaptive).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
+            "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
     if interactive {
@@ -384,7 +393,7 @@ fn session(
     slot: Slot,
     profile: &str,
     mode: Mode,
-    policy: Control,
+    config: Config,
 ) -> Result<String> {
     let mut jail = Jail::reserve(slot)?;
     let result = boot(
@@ -394,7 +403,7 @@ fn session(
         timeout,
         profile,
         mode,
-        policy,
+        config,
     );
     if result.is_err()
         && let Ok(log) = fs::read_to_string(Path::new(slot.base).join("console.log"))
@@ -516,6 +525,8 @@ pub fn run() -> Result<()> {
             id,
             mode,
             policy,
+            max_balloon_mib,
+            idle_ms,
         } => {
             ensure!(
                 policy == Control::Off
@@ -531,7 +542,7 @@ pub fn run() -> Result<()> {
                 slot(&id)?,
                 &profile,
                 mode,
-                policy,
+                Config::new(policy, max_balloon_mib, idle_ms)?,
             )?;
         }
         Action::Inspect { id } => println!("{}", serde_json::to_string_pretty(&inspect(&id)?)?),
@@ -563,7 +574,7 @@ pub fn run() -> Result<()> {
                     slot,
                     PROFILE,
                     Mode::Reporting,
-                    Control::Off,
+                    Config::new(Control::Off, None, None)?,
                 )?;
                 ensure!(seen.insert(boot_id), "duplicate guest boot ID");
                 ensure!(!Path::new(slot.base).exists(), "residual M1 jail");

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from m2 import run as m2
 from m2.run import CLOCK, MIB, check, emit, wait_until, digest
 
-POLICIES = {"A": "observe", "B": "observe", "C": "declared", "D": "timer", "S": "shadow", "E": "adaptive"}
+from m3.arms import POLICIES, settings
 
 
 class Managed(m2.VM):
@@ -60,10 +60,11 @@ class Managed(m2.VM):
 def guest(args, parent, index, arm, out):
     slot = f"m{index+1}"
     with m2.launch(args.cli, args.cache, parent, slot, "A" if arm == "A" else "B",
-                   policy=POLICIES[arm], vm_type=Managed) as vm:
+                   policy=POLICIES[arm], vm_type=Managed, adaptive=settings(arm)) as vm:
         vm.arm = arm
         vm.base = Path(f"/srv/pageroost-{slot}")
         check(vm.info["policy"].lower() == POLICIES[arm], vm.info)
+        check(vm.info.get("adaptive")==settings(arm), "unexpected controller settings")
         vm.health()
         # Keep the descriptor open even if the supervisor quarantines and unlinks its jail.
         with (vm.base/"policy.jsonl").open("rb") as log:
@@ -193,6 +194,8 @@ def parse():
     args.out.mkdir(parents=True)
     image=args.cache/"image"
     manifest=dict(kernel=platform.release(),cli=digest(args.cli),driver=digest(Path(__file__)),
+                  arms=digest(Path(__file__).with_name("arms.py")),
+                  adaptive={arm:settings(arm) for arm in POLICIES if settings(arm)},
                   m2=digest(Path(m2.__file__)),config=digest(m2.CONFIG),trials=args.trials,
                   image=(image/"SHA256SUMS").read_text(),bundle=digest(image/"bundle.sha256"),
                   firecracker=digest(args.cache/"bin/firecracker"),jailer=digest(args.cache/"bin/jailer"),

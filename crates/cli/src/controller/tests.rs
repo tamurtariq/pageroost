@@ -1,5 +1,15 @@
 use super::*;
 use pr_protocol::{Activity, CODING, Tool};
+
+#[test]
+fn tuning_requires_adaptive_control() {
+    assert!(Config::new(Control::Observe, Some(832), None).is_err());
+    assert!(Config::new(Control::Timer, None, Some(5000)).is_err());
+    let cfg = Config::new(Control::Adaptive, None, None).unwrap();
+    assert_eq!(cfg.limits, Limits::M3);
+    let cfg = Config::new(Control::Adaptive, Some(704), Some(6000)).unwrap();
+    assert_eq!((cfg.limits.cap_mib(), cfg.limits.idle_ms()), (704, 6000));
+}
 use std::{
     fs,
     io::{BufRead, BufReader, Read},

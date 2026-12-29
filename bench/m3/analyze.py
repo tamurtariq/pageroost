@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 import statistics as st
 import importlib.util
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from m3.arms import LIMITS, POLICIES, settings
 
 # The M2 integration and quantile convention are shared. Avoid importing run.py
 # as 'run' from the wrong benchmark when both test suites run in one interpreter.
@@ -14,7 +18,30 @@ metrics = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(metrics)
 load, lines, require = metrics.load, metrics.lines, metrics.require
 MIB = 1024**2
-POLICY = {"A":"Observe","B":"Observe","C":"Declared","D":"Timer","E":"Adaptive","S":"Shadow"}
+POLICY = {arm: policy.capitalize() for arm,policy in POLICIES.items()}
+
+
+def check_limits(arm, info, events):
+    if arm not in LIMITS:
+        return
+    # Pre-M4 supervisors exposed only the fixed E settings.
+    if arm != "E" or "adaptive" in info:
+        require(info.get("adaptive")==settings(arm), "controller settings drift")
+    cap, idle = LIMITS[arm]
+    start = None
+    for event in events:
+        if event["event"]=="command":
+            kind = event["action"]["kind"]
+            if kind=="wait_begin" and event["state"]=="ok":
+                start = event["ns"]
+            elif kind in ("wait_end","exec"):
+                start = None
+        if event["event"]=="inflate":
+            # The event stamp follows the policy's integer-ms begin time.
+            require(start is not None and idle-2 <= (event["ns"]-start)/1e6 < 30000,
+                    "inflation outside declared idle window")
+            require(event["amount"]<=cap, "inflation above configured cap")
+            start = None
 
 
 def verify_commands(boot, arm, plan, commands):
@@ -51,7 +78,7 @@ def actions(log, boot, arm, trace):
             require(a["oom"] == a["tool_oom"] == 0, "guest OOM")
             probes.append(event)
         elif kind == "inflate":
-            require(arm in "CDE" and not positive and 128<=event["amount"]<=1024
+            require((arm in LIMITS or arm in ("C","D")) and not positive and 128<=event["amount"]<=1024
                     and event["amount"]%64 == 0, "invalid or stacked target")
             require(trace!="unlabelled" or arm=="D", "inflated without wait")
             inflations.append(event)
@@ -116,6 +143,7 @@ def inspect(folder, trace, order, count, seen):
         require(len(plan)==count*{"wake":3,"cache":6,"natural":9}.get(trace,10),"plan length")
         verify_commands(boot,arm,plan,commands)
         events = lines(folder/f"{slot}-policy.jsonl")
+        check_limits(arm,info,events)
         counters = actions(events,boot,arm,trace)
         samples = [s["vms"][slot] for s in history]
         require(all(("pss" in s)==("available" in s)==(i%4==0) for i,s in enumerate(samples)),
@@ -129,6 +157,7 @@ def inspect(folder, trace, order, count, seen):
         builds = [c for c in commands if c["step"]["tool"]=="build"]
         lat = [c["latency_ms"] for c in builds]
         results.append(dict(trial=folder.name,arm=arm,slot=slot,seconds=duration,
+            max_balloon_mib=LIMITS.get(arm,(None,None))[0],idle_ms=LIMITS.get(arm,(None,None))[1],
             commands=len(commands),mean_mib=mean("charge"),idle_mib=st.mean(idle) if idle else None,
             peak_mib=max(s["charge"] for s in samples)/MIB,
             pss_mib=st.mean(s["pss"] for s in samples if "pss" in s)/MIB,
