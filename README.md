@@ -1,8 +1,22 @@
 # PageRoost
 
-**M0 · Rust measurement tools for Linux microVMs**
+**M1 · Boot and measure a Linux microVM**
 
-PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. The first milestone provides host preflight checks, a bounded cgroup memory test, and an offline analyzer. Firecracker guest management and the adaptive controller are planned for subsequent milestones.
+PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. It boots a minimal Linux guest with a Rust PID 1, probes it over virtio-vsock and shuts it down. The adaptive controller is planned for a later milestone.
+
+## Boot one guest
+
+See the [M1 build and operations guide](docs/m1.md) for Linux prerequisites and WSL instructions. Run these commands from a trusted checkout. Only the jailer supervisor step needs elevated privileges.
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+bash scripts/firecracker.sh
+bash guest/build.sh
+cargo build --release --locked -p pageroost
+sudo "${CARGO_TARGET_DIR:-target}/release/pageroost" smoke --cache "${PAGEROOST_CACHE:-$HOME/.cache/pageroost-m1}"
+```
+
+The smoke command boots one network-free guest, validates PID 1 and both disks, confirms the balloon reporting feature and requests a clean poweroff. Use `create`, `inspect` and `destroy` for an interactive lifecycle.
 
 ## Run M0
 
@@ -35,7 +49,7 @@ Boot two stock Firecracker guests with the same image. In each, read a large fix
 | [Benchmark contract](docs/benchmark.md) | Reproduce the comparison, calculate capacity and interpret failures |
 | [Experiment settings](bench/mvp.toml) | Review exact starting values, replay order and acceptance criteria |
 
-The VM benchmark design is provisional. No Firecracker performance results have been collected.
+The memory comparison is provisional. A successful guest boot establishes the control path. Measuring savings requires later workload and baseline trials.
 
 ## Release decision
 

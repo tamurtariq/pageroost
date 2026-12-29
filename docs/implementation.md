@@ -70,7 +70,7 @@ pageroost/
 
 ### M1 · Boot and manage a single VM — days 4–8
 
-1. Build the kernel, root disk and writable volume. Verify built-in KVM guest support, virtio MMIO discovery, block, ext4, console, devtmpfs, proc, sysfs, tmpfs, cgroups, memory accounting, vsock and balloon drivers. Check the resolved config for `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES`, `CONFIG_VIRTIO_BLK`, `CONFIG_VSOCKETS`, `CONFIG_VIRTIO_VSOCKETS`, `CONFIG_VIRTIO_BALLOON`, `CONFIG_MEMORY_BALLOON` and `CONFIG_PAGE_REPORTING`. Boot-test all capabilities.
+1. Build the kernel, root disk and writable volume. Verify built-in KVM guest support, virtio MMIO discovery, block, ext4, console, devtmpfs, proc, sysfs, tmpfs, cgroups, memory accounting, vsock and balloon drivers. Check the resolved config for `CONFIG_ACPI`, `CONFIG_PCI`, `CONFIG_VIRTIO_MMIO`, `CONFIG_VIRTIO_BLK`, `CONFIG_VSOCKETS`, `CONFIG_VIRTIO_VSOCKETS`, `CONFIG_VIRTIO_BALLOON`, `CONFIG_MEMORY_BALLOON` and `CONFIG_PAGE_REPORTING`. Use ACPI discovery and disable the deprecated MMIO command-line device mechanism. Boot-test all capabilities.
 2. Implement the jailed launcher with a profile allowlist. Add a temporary foreground guest init for boot diagnostics, then replace it with `pr-init`. Implement handshake, probe and graceful stop.
 3. Implement the Firecracker API subset and vsock handshake from the [boot sequence](architecture.md). Add per-step deadlines and rollback. Test invalid image, stale socket, CID collision, boot timeout and VMM death.
 4. Implement `pageroost create`, `inspect` and `destroy`. Repeat the boot/stop cycle 50 times, measuring API-ready and guest-ready times separately.

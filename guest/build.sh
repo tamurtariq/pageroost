@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cache=${PAGEROOST_CACHE:-$HOME/.cache/pageroost-m1}
+image="$cache/image"
+mkdir -p "$image"
+if [[ ${1:-} != --root-only ]]; then
+    bash guest/kernel/build.sh
+fi
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+cargo build --locked --release --target x86_64-unknown-linux-musl -p pr-init
+root=$(mktemp -d "$cache/root.XXXXXXXX")
+trap 'rm -rf -- "$root"' EXIT
+mkdir -p "$root"/{sbin,dev,etc,proc,sys,run,work}
+install -m755 "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/pr-init" "$root/sbin/pr-init"
+strip "$root/sbin/pr-init"
+sha256sum "$root/sbin/pr-init" | cut -d' ' -f1 > "$root/etc/pageroost-id"
+cp "$root/etc/pageroost-id" "$image/image-id"
+# Populate ext4 without loop devices or mounting an image on the host.
+export E2FSPROGS_FAKE_TIME=1796083200
+for disk in rootfs work; do
+    opts=()
+    if [[ $disk == rootfs ]]; then opts=(-d "$root"); fi
+    truncate -s 0 "$image/$disk.ext4"
+    truncate -s 16M "$image/$disk.ext4"
+    mke2fs -q -F -t ext4 -L "$disk" -E root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 "${opts[@]}" "$image/$disk.ext4"
+    e2fsck -fn "$image/$disk.ext4"
+done
+cd "$image"
+if [[ -f vmlinux ]]; then
+    sha256sum vmlinux kernel.config rootfs.ext4 work.ext4 image-id > SHA256SUMS
+    cat SHA256SUMS
+fi

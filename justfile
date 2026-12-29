@@ -8,3 +8,8 @@ doctor:
 
 smoke:
     sh scripts/delegated.sh smoke
+
+guest:
+    bash scripts/firecracker.sh
+    bash guest/build.sh
+    cargo build --locked --release -p pageroost
