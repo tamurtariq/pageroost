@@ -10,6 +10,10 @@ LIMITS = {
     "I": (1024, 5000),  # Delay alone
 }
 POLICIES.update(dict.fromkeys(LIMITS, "adaptive"))
+LIMITS["P"] = (896, 3500)
+POLICIES["P"] = "pulse"
+LIMITS["Q"] = (832, 3000)
+POLICIES["Q"] = "pulse"
 
 
 def settings(arm):

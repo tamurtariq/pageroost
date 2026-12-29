@@ -1,5 +1,50 @@
 use super::{Decision::*, *};
 
+fn pulse_wait(p: &mut Policy, epoch: u64, start: u64, file: u64) -> Decision {
+    p.begin(start, epoch);
+    p.probe(start + 2000, Some(1960), file, false);
+    p.probe(start + 3000, Some(1960), file, false);
+    p.tick(start + 3000, 0, 0)
+}
+
+#[test]
+fn pulse_restores_once_at_settlement_without_a_wake_hint() {
+    let mut p = Policy::new(Mode::Pulse, 2048);
+    assert_eq!(pulse_wait(&mut p, 1, 0, 1350), Inflate(832));
+    assert_eq!(p.tick(3750, 832, 815), Hold("inflating"));
+    assert_eq!(p.tick(4000, 832, 816), Restore("settled"));
+    assert_eq!(p.tick(4250, 0, 0), Hold("spent"));
+    p.begin(4500, 2);
+    assert_eq!(p.tick(4750, 0, 0), Hold("spent"));
+    assert!(!p.end(2));
+    assert_eq!(pulse_wait(&mut p, 3, 6000, 1350), Inflate(832));
+}
+
+#[test]
+fn interrupted_pulse_skips_exactly_one_new_wait() {
+    let mut p = Policy::new(Mode::Pulse, 2048);
+    assert_eq!(pulse_wait(&mut p, 1, 0, 1350), Inflate(832));
+    assert!(p.end(1));
+    assert!(!p.arrive());
+    p.exit(5000);
+    assert_eq!(pulse_wait(&mut p, 2, 6000, 1350), Hold("spent"));
+    assert!(!p.end(2));
+    assert_eq!(pulse_wait(&mut p, 3, 11000, 1350), Inflate(832));
+}
+
+#[test]
+fn pulse_keeps_cache_veto_and_aborts_unsafe_reclaim() {
+    let mut p = Policy::new(Mode::Pulse, 2048);
+    assert_eq!(pulse_wait(&mut p, 1, 0, 300), Hold("free_headroom"));
+    assert!(!p.end(1));
+    assert_eq!(pulse_wait(&mut p, 2, 5000, 1350), Inflate(832));
+    p.probe(8700, None, 0, true);
+    assert_eq!(p.tick(8750, 832, 832), Restore("missing_or_busy"));
+    assert!(!p.end(2));
+    assert_eq!(pulse_wait(&mut p, 3, 10000, 1350), Inflate(832));
+    assert_eq!(p.tick(13750, 896, 896), Restore("unexpected_size"));
+}
+
 #[test]
 fn tuning_never_relaxes_m3_bounds() {
     assert_eq!(Limits::new(1024, 3000), Ok(Limits::M3));

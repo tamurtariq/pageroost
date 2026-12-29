@@ -153,23 +153,38 @@ pub fn job(
     boot_id: &str,
     action: pr_protocol::Action,
 ) -> Result<pr_protocol::Outcome> {
-    // A reset before CONNECT is acknowledged cannot have delivered a job.
-    let mut stream = match bridge(root) {
-        Err(e)
-            if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::BrokenPipe
-                        | std::io::ErrorKind::UnexpectedEof
-                )
-            }) =>
-        {
-            bridge(root)
+    supervised_job(root, boot_id, action, |_, _| Ok(()))
+}
+
+pub fn supervised_job(
+    root: &Path,
+    boot_id: &str,
+    action: pr_protocol::Action,
+    mut on_retry: impl FnMut(u64, &anyhow::Error) -> Result<()>,
+) -> Result<pr_protocol::Outcome> {
+    // Reconnect only during CONNECT. Once we write a job, even an EOF leaves
+    // its execution status unknown and must be returned to the supervisor.
+    let begin = std::time::Instant::now();
+    let mut connection = bridge(root);
+    for delay in [5, 20, 80] {
+        let Err(error) = &connection else { break };
+        let transient = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            )
+        });
+        let pause = Duration::from_millis(delay);
+        if !transient || begin.elapsed() + pause > Duration::from_millis(150) {
+            break;
         }
-        other => other,
+        on_retry(delay, error)?;
+        std::thread::sleep(pause);
+        connection = bridge(root);
     }
-    .context("connect before sending job")?;
+    let mut stream = connection.context("connect before sending job")?;
     stream.set_read_timeout(Some(Duration::from_secs(13)))?;
     let mut frame = Vec::new();
     send(
@@ -184,6 +199,51 @@ pub fn job(
     let out: pr_protocol::Outcome = receive(&mut stream).context("receiving guest result")?;
     ensure!(out.boot_id == boot_id, "wrong guest generation");
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn retry_handshakes_but_never_replay_an_acknowledged_request() {
+    use std::{fs, os::unix::net::UnixListener};
+    let path = std::env::temp_dir().join(format!("pr-connect-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let listener = UnixListener::bind(path.join("vsock.sock")).unwrap();
+    let peer = std::thread::spawn(move || {
+        for i in 0..3 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut hello = [0; 13];
+            socket.read_exact(&mut hello).unwrap();
+            assert_eq!(&hello, b"CONNECT 5000\n");
+            if i == 2 {
+                socket.write_all(b"OK 19\n").unwrap();
+                let frame: pr_protocol::Job = receive(&mut socket).unwrap();
+                assert_eq!(frame.action, pr_protocol::Action::WaitEnd { epoch: 7 });
+                // Drop the reply. Another connection would indicate a replay.
+            }
+        }
+        listener
+    });
+    let mut retries = Vec::new();
+    let err = supervised_job(
+        &path,
+        "boot",
+        pr_protocol::Action::WaitEnd { epoch: 7 },
+        |ms, _| {
+            retries.push(ms);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(retries, [5, 20]);
+    assert!(err.to_string().contains("receiving guest result"));
+    let listener = peer.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(listener);
+    fs::remove_dir_all(path).unwrap();
 }
 pub fn request(root: &Path, op: Op) -> Result<Reply> {
     let mut stream = bridge(root)?;

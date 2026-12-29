@@ -1,6 +1,6 @@
 //! One serialized writer per supervised VM. The root-only control socket sits
 //! outside the VMM jail. A disconnected client never causes a command retry.
-use crate::transport::{self, Stats, job, patch, stats};
+use crate::transport::{self, Stats, patch, stats};
 use anyhow::{Context, Result, bail, ensure};
 use pr_policy::{Decision, Limits, Mode, POLL, PROBE, Policy, TICK, TOLERANCE, WAKE};
 use pr_protocol::{Action, Job, Op, Outcome, Reply, VERSION, receive, send};
@@ -37,6 +37,8 @@ pub enum Control {
     Shadow,
     Declared,
     Adaptive,
+    /// Restore immediately after reclaim settles, during the declared wait.
+    Pulse,
     Timer,
 }
 
@@ -48,12 +50,18 @@ pub struct Config {
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
         ensure!(
-            policy == Control::Adaptive || (cap.is_none() && idle.is_none()),
-            "--max-balloon-mib and --idle-ms require --policy adaptive"
+            matches!(policy, Control::Adaptive | Control::Pulse)
+                || (cap.is_none() && idle.is_none()),
+            "--max-balloon-mib and --idle-ms require --policy adaptive or pulse"
         );
+        let defaults = if policy == Control::Pulse {
+            Limits::PULSE
+        } else {
+            Limits::M3
+        };
         let limits = Limits::new(
-            cap.unwrap_or(Limits::M3.cap_mib()),
-            idle.unwrap_or(Limits::M3.idle_ms()),
+            cap.unwrap_or(defaults.cap_mib()),
+            idle.unwrap_or(defaults.idle_ms()),
         )
         .map_err(anyhow::Error::msg)?;
         Ok(Self { policy, limits })
@@ -119,6 +127,7 @@ impl<'a> Actor<'a> {
             Control::Off => bail!("controller disabled"),
             Control::Declared => Mode::Declared,
             Control::Adaptive => Mode::Adaptive,
+            Control::Pulse => Mode::Pulse,
             Control::Timer => Mode::Timer,
             Control::Observe => Mode::Observe,
             Control::Shadow => Mode::Shadow,
@@ -136,10 +145,10 @@ impl<'a> Actor<'a> {
             control,
             listener,
             log,
-            policy: if mode == Mode::Adaptive {
-                Policy::adaptive(2048, config.limits)
-            } else {
-                Policy::new(mode, 2048)
+            policy: match mode {
+                Mode::Adaptive => Policy::adaptive(2048, config.limits),
+                Mode::Pulse => Policy::pulse(2048, config.limits),
+                _ => Policy::new(mode, 2048),
             },
             next_tick: 0,
             next_probe: 0,
@@ -192,26 +201,39 @@ impl<'a> Actor<'a> {
             thread::sleep(Duration::from_millis(POLL))
         }
     }
+
+    fn heartbeat(&mut self, start: u64) -> Result<Reply> {
+        let mut result = transport::request(self.root, Op::Probe);
+        for delay in [5, 20, 80] {
+            let Err(error) = &result else { break };
+            if !disconnected(error) {
+                break;
+            }
+            // A lost observation invalidates quiet time immediately. Never let
+            // reconnect backoff postpone a necessary return to zero.
+            self.policy.probe(ms(), None, 0, true);
+            if let Decision::Restore(reason) =
+                self.policy
+                    .tick(ms(), self.last.target_mib, self.last.actual_mib)
+            {
+                self.zero(reason)?;
+            }
+            if ms().saturating_sub(start) + delay > 150 {
+                break;
+            }
+            self.record(json!({"event":"retry","source":"probe","delay_ms":delay,"error":error.to_string()}))?;
+            thread::sleep(Duration::from_millis(delay));
+            // Probes are read-only. Each attempt receives a fresh nonce.
+            result = transport::request(self.root, Op::Probe);
+        }
+        result.context("guest heartbeat")
+    }
     fn tick(&mut self) -> Result<()> {
         let start = ms();
         self.next_tick = start + TICK;
         if start >= self.next_probe {
             self.next_probe = start + PROBE;
-            let r = match transport::request(self.root, Op::Probe) {
-                Err(e) if disconnected(&e) => {
-                    self.record(json!({"event":"retry","source":"probe","error":e.to_string()}))?;
-                    self.policy.probe(ms(), None, 0, true);
-                    if let Decision::Restore(reason) =
-                        self.policy
-                            .tick(ms(), self.last.target_mib, self.last.actual_mib)
-                    {
-                        self.zero(reason)?;
-                    }
-                    transport::request(self.root, Op::Probe)
-                }
-                other => other,
-            }
-            .context("guest heartbeat")?;
+            let r = self.heartbeat(start)?;
             transport::verify(
                 &r,
                 &self.hello.image,
@@ -271,8 +293,17 @@ impl<'a> Actor<'a> {
             );
         }
         let dispatch = ns();
-        let result = job(self.root, &self.hello.boot_id, msg.action.clone())
-            .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
+        let hello = self.hello;
+        let result = transport::supervised_job(
+            self.root,
+            &hello.boot_id,
+            msg.action.clone(),
+            |delay, error| {
+                self.record(json!({"event":"retry","source":"connect",
+                "delay_ms":delay,"error":error.to_string()}))
+            },
+        )
+        .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
         let now = ms();
         match msg.action {
             Action::WaitBegin { epoch } if result.state == "ok" => self.policy.begin(now, epoch),
@@ -331,7 +362,7 @@ impl<'a> Actor<'a> {
         if self.expected > 0
             && matches!(
                 self.control,
-                Control::Declared | Control::Timer | Control::Adaptive
+                Control::Declared | Control::Timer | Control::Adaptive | Control::Pulse
             )
         {
             self.zero("stop")?;

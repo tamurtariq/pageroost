@@ -1,8 +1,10 @@
 # PageRoost
 
-**M5 · Session density and build latency on one host**
+**M6 · Latency-aware memory reclamation**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M6 pulse policy](docs/m6.md) restores capacity as soon as the balloon settles. Select `--policy pulse` for an 832 MiB cap after three seconds of declared idle. The final eight-session check saved **5.46%** over native reporting with **68.2 ms build p99** versus 73.1 ms for native. The initial eight-session pair missed the relative latency target and the longer comparison was interrupted. Neither policy cleared M5's fixed 62.3 ms density threshold in the final check. Native reporting remains the default.
 
 In the [first M5 WSL2 screen](docs/m5.md), all three configurations completed eight concurrent sessions within an 8 GiB fleet cap. PageRoost saved **5.0%** mean memory over native free-page reporting and **15.0%** over stock Firecracker. Its build p99 reached **179.9 ms**, versus 56.6 ms for native reporting and 55.4 ms for stock. Both baselines passed the 62.3 ms budget at eight. Adaptive reclamation showed no density gain. A repeat stopped on vsock errors during the native trial, so capacity remains unconfirmed.
 
@@ -63,6 +65,7 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 | Document | Use it to |
 | --- | --- |
+| [M6 results and runbook](docs/m6.md) | Compare pulse reclamation with fresh native controls and the M5 latency budget |
 | [M5 results and runbook](docs/m5.md) | Compare concurrent sessions under a fixed memory cap and replay the evidence |
 | [M4 results and runbook](docs/m4.md) | Compare memory, build latency and restoration across adaptive settings |
 | [M3 runbook](docs/m3.md) | Exercise the controller, repeat the baseline comparisons and inspect recovery |

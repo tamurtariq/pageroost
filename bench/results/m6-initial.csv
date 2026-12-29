@@ -1,0 +1,4 @@
+sessions,builds_per_arm,m5_mib,native_mib,pulse_mib,m5_saved_pct,saved_pct,saved_mib,m5_p99_ms,native_p99_ms,pulse_p99_ms,p99_delta_pct,p99_limit_ms,density_budget_ms,native_pass,m5_pass,pulse_pass,latency_ok,memory_ok,native_failures
+4,64,3491.962,3685.0134,3437.3626,5.4319,6.7205,247.6508,173.6139,66.6227,145.8485,118.9173,73.2849,62.2611,False,False,False,False,True,0
+6,96,5631.6138,6006.7552,5526.394,6.1548,7.997,480.3612,155.3403,70.7473,150.5252,112.7646,77.822,62.2611,False,False,False,False,True,0
+8,128,6966.2054,7339.3042,6874.5367,5.0081,6.3326,464.7675,179.9288,58.1264,207.8801,257.6345,63.9391,62.2611,True,False,False,False,True,0

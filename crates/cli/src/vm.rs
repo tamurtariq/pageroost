@@ -395,7 +395,7 @@ fn boot(
     println!(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
-            "adaptive":(policy==Control::Adaptive).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
+            "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;

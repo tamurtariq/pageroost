@@ -3,6 +3,10 @@ use pr_protocol::{Activity, CODING, Tool};
 
 #[test]
 fn tuning_requires_adaptive_control() {
+    assert_eq!(
+        Config::new(Control::Pulse, None, None).unwrap().limits,
+        Limits::PULSE
+    );
     assert!(Config::new(Control::Observe, Some(832), None).is_err());
     assert!(Config::new(Control::Timer, None, Some(5000)).is_err());
     let cfg = Config::new(Control::Adaptive, None, None).unwrap();
@@ -38,8 +42,12 @@ fn api(listener: &UnixListener, method: &str) -> (UnixStream, Vec<u8>) {
     (s, body)
 }
 fn report(server: &UnixListener, actual: u64) {
+    report_target(server, 0, actual);
+}
+
+fn report_target(server: &UnixListener, target: u64, actual: u64) {
     let (mut s, _) = api(server, "GET /balloon/statistics ");
-    let body = json!({"actual_mib":actual,"target_mib":0}).to_string();
+    let body = json!({"actual_mib":actual,"target_mib":target}).to_string();
     write!(
         s,
         "HTTP/1.1 200 OK\r\nContent-length: {}\r\n\r\n",
@@ -47,6 +55,111 @@ fn report(server: &UnixListener, actual: u64) {
     )
     .unwrap();
     s.write_all(body.as_bytes()).unwrap();
+}
+
+#[test]
+fn settled_pulse_zeros_during_idle_and_wait_end_needs_no_patch() {
+    let dir = std::env::temp_dir().join(format!("pr-pulse-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let server = UnixListener::bind(dir.join("api.sock")).unwrap();
+    let hello = crate::tests::healthy();
+    let mut actor = Actor {
+        root: &dir,
+        hello: &hello,
+        device: true,
+        control: Control::Pulse,
+        listener: UnixListener::bind(dir.join("control.sock")).unwrap(),
+        log: File::create_new(dir.join("policy.jsonl")).unwrap(),
+        policy: Policy::new(Mode::Pulse, 2048),
+        next_tick: 0,
+        next_probe: u64::MAX,
+        last: Stats::default(),
+        expected: 0,
+        available: 1960,
+    };
+    let now = ms();
+    actor.policy.begin(now - 4000, 12);
+    actor.policy.probe(now - 1000, Some(1960), 1350, false);
+    actor.policy.probe(now, Some(1960), 1350, false);
+    let peer = thread::spawn(move || {
+        let cap = Limits::PULSE.cap_mib();
+        report(&server, 0);
+        let (mut s, body) = api(&server, "PATCH /balloon ");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["amount_mib"],
+            cap
+        );
+        s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        report_target(&server, cap, cap);
+        let (mut s, body) = api(&server, "PATCH /balloon ");
+        assert_eq!(body, br#"{"amount_mib":0}"#);
+        s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        report(&server, 64);
+        report(&server, 0);
+    });
+    actor.tick().unwrap();
+    actor.tick().unwrap();
+    peer.join().unwrap();
+    assert_eq!((actor.expected, actor.last.actual_mib), (0, 0));
+    assert!(!actor.policy.end(12));
+    assert!(
+        fs::read_to_string(dir.join("policy.jsonl"))
+            .unwrap()
+            .contains(r#""reason":"settled""#)
+    );
+    drop(actor);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lost_heartbeat_uses_fresh_probes_and_invalidates_quiet_time() {
+    let dir = std::env::temp_dir().join(format!("pr-heartbeat-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let server = UnixListener::bind(dir.join("vsock.sock")).unwrap();
+    let hello = crate::tests::healthy();
+    let mut actor = Actor {
+        root: &dir,
+        hello: &hello,
+        device: true,
+        control: Control::Pulse,
+        listener: UnixListener::bind(dir.join("control.sock")).unwrap(),
+        log: File::create_new(dir.join("policy.jsonl")).unwrap(),
+        policy: Policy::new(Mode::Pulse, 2048),
+        next_tick: 0,
+        next_probe: 0,
+        last: Stats::default(),
+        expected: 0,
+        available: 1960,
+    };
+    let peer = thread::spawn(move || {
+        let mut nonces = std::collections::HashSet::new();
+        for i in 0..3 {
+            let (mut s, _) = server.accept().unwrap();
+            let mut header = [0; 13];
+            s.read_exact(&mut header).unwrap();
+            s.write_all(b"OK 19\n").unwrap();
+            let request: pr_protocol::Request = receive(&mut s).unwrap();
+            assert_eq!(request.op, Op::Probe);
+            assert!(nonces.insert(request.nonce));
+            if i == 2 {
+                let mut reply = crate::tests::healthy();
+                reply.nonce = request.nonce;
+                send(&mut s, &reply).unwrap();
+            }
+        }
+    });
+    let now = ms();
+    actor.policy.begin(now - 4000, 1);
+    actor.policy.probe(now - 1000, Some(1960), 1350, false);
+    actor.policy.probe(now, Some(1960), 1350, false);
+    actor.heartbeat(now).unwrap();
+    assert_eq!(
+        actor.policy.tick(ms(), 0, 0),
+        Decision::Hold("missing_or_busy")
+    );
+    peer.join().unwrap();
+    drop(actor);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn simulate(lost: bool) {

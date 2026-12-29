@@ -23,7 +23,11 @@ def combine(folders):
         if "adaptive" in manifest or "adaptive" in baseline:
             for key in ("adaptive","arms","driver"):
                 require(manifest.get(key)==baseline.get(key), f"{key} changed")
-            require(manifest["adaptive"]=={arm:settings(arm) for arm in LIMITS},
+            # The M4 registry was frozen before pulse arms were added.
+            keys = ("E","F","G","H","I") if manifest.get("arms") == (
+                "82457e83308f7ece7d17d7f58d19d5d3baeff3f762ba80bbf94ca434a278b6bc"
+            ) else LIMITS
+            require(manifest["adaptive"]=={arm:settings(arm) for arm in keys},
                     "recorded limits differ from analysis")
         rows,chart = analyze(folder)
         for name,series in chart.items():

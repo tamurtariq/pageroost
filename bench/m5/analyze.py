@@ -178,7 +178,9 @@ def read(roots, include_failures=False, *, audit=False):
     planned = set()
     for root in roots:
         meta = load(root/"manifest.json")
-        require(meta["sources"] == sources, "use the runner revision recorded in the manifest")
+        # The original registry predates the additional P arm. A/B/F are unchanged.
+        original = {**sources, "m3/arms.py": "82457e83308f7ece7d17d7f58d19d5d3baeff3f762ba80bbf94ca434a278b6bc"}
+        require(meta["sources"] in (sources, original), "use the runner revision recorded in the manifest")
         specs = list(matrix(meta["levels"], meta["seeds"]))
         require(meta["schema"] == 3 and meta["limit_mib"] == LIMIT and meta["interval_ms"] == 250
                 and meta["adaptive"] == settings("F") and 1 <= meta["cycles"] <= 15

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost · M6 latency and memory</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f4f1;color:#193539;margin:0;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1050px;margin:auto;padding:40px 4% 64px}header{display:flex;justify-content:space-between;flex-wrap:wrap;border-bottom:1px solid #abbdb8;padding-bottom:10px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.1;letter-spacing:-.04em;margin:30px 0 10px}
+h2{font-size:19px;margin:0 0 10px}p,small,header span{color:#526a6b}small{display:block;margin-top:12px}
+section{background:white;border-radius:14px;padding:22px;margin:18px 0;border:1px solid #d6e0dc}
+button{font:inherit;padding:6px 16px;border-radius:8px;border:1px solid #b8cac6;background:white;color:inherit;margin-left:8px;cursor:pointer}
+button[aria-pressed=true]{background:#183b3c;color:white}
+#charts{display:grid;grid-template-columns:1fr 1fr;gap:36px}.line{display:flex;justify-content:space-between;margin:14px 0 6px;font-size:15px}
+.bar{height:15px;position:relative;background:#eff3f3;border-radius:3px}.fill{height:100%;border-radius:3px}
+.mark{position:absolute;top:-3px;height:21px;border-left:2px dashed #233a3a}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;font-size:14px;white-space:nowrap}th,td{padding:10px;border-bottom:1px solid #d6e0dc}td:first-child,th:first-child{text-align:left}
+th{font-size:13px;color:#526a6b}tr.sel{background:#eef6f2}.pass{color:#027160;font-weight:650}.fail{color:#b24022;font-weight:650}
+@media(max-width:680px){#charts{grid-template-columns:1fr;gap:22px}section{padding:15px}}
+</style>
+<main>
+<header><b>PageRoost / M6</b><span>Firecracker · 8 GiB fleet cap · swap off</span></header>
+<h1>Reclaiming memory before wake-up</h1>
+<p id="subtitle"></p>
+<p id="failure" hidden>One native trial failed before completion. The timing comparison uses a new fleet. Native receives no density credit for the failed level.</p>
+<div id="levels">Sessions</div>
+<section>
+<div id="charts"></div>
+<p id="details"></p>
+<small>Dashed lines mark the M5 mean charge and 110% of the fresh native p99. The density comparison below uses a separate, fixed M5 latency budget.</small>
+</section>
+<section>
+<h2>Memory and latency targets</h2>
+<div class="scroll"><table>
+<thead><tr><th>VMs</th><th>Builds / arm</th><th>M5 saved</th><th>M6 saved</th><th>Retained</th><th>p99 vs native</th><th>Within 10%</th></tr></thead>
+<tbody id="metrics"></tbody></table></div>
+<small>Savings use the native run from each milestone. Retention requires at least the M5 percentage saving and a mean fleet charge at or below M5.</small>
+</section>
+<section>
+<h2 id="density"></h2>
+<div class="scroll"><table>
+<thead><tr><th>VMs</th><th>M5 p99</th><th>Native p99</th><th>M6 p99</th><th>M5 pass</th><th>Native pass</th><th>M6 pass</th></tr></thead>
+<tbody id="scores"></tbody></table></div>
+<small>Each level is a measured point. Eight slots is the current hardware test limit. A pass at eight does not locate the maximum. The native and M6 measurements are fresh. M5 uses the historical seed 5 screen.</small>
+</section>
+<p>Build latency starts at scheduled arrival and includes queueing and balloon restoration. Each guest runs eight incremental builds per 20-second cycle. The nearest-rank p99 is the maximum below 100 observations. These WSL2 runs measure a single workload.</p>
+</main>
+<script>
+const data=__DATA__;
+const get=id=>document.getElementById(id),rows=data.comparison;
+get("failure").hidden=!data.failures.length;
+const fixed=n=>n.toFixed(1),fmt=n=>fixed(n)+" ms",pct=n=>fixed(n)+"%";
+const pass=b=>b?'<span class="pass">Yes</span>':'<span class="fail">No</span>';
+const colors=["#8a648a","#647a88","#00816b"],names=["M5 adaptive","Native reporting","M6 pulse"];
+let selected=rows.at(-1).sessions;
+get("subtitle").textContent="Seed "+data.seed+" · "+data.preset.max_balloon_mib+" MiB after "+data.preset.idle_ms/1000+" s · "+rows.reduce((s,r)=>s+2*r.builds_per_arm,0)+" verified builds across the two fresh configurations. "+
+ (data.cycles===2?"":"Extended run. The M5 reference used a shorter window.");
+get("levels").innerHTML+=rows.map(r=>'<button data-n="'+r.sessions+'">'+r.sessions+'</button>').join("");
+get("density").textContent="Session density at the M5 budget of "+fmt(rows[0].density_budget_ms);
+function chart(title,keys,marker,format){
+ const max=1.04*Math.max(marker,...rows.flatMap(r=>keys.map(k=>r[k])));
+ const r=rows.find(x=>x.sessions===selected);
+ return "<div><h2>"+title+"</h2>"+keys.map((k,i)=>'<div class="line">'+names[i]+'<b>'+format(r[k])+'</b></div><div class="bar"><div class="fill" style="background:'+colors[i]+';width:'+100*r[k]/max+'%"></div><div class="mark" style="left:'+100*marker/max+'%"></div></div>').join("")+"</div>";
+}
+function table(fn){
+ return rows.map(r=>'<tr class="'+(r.sessions===selected?'sel':'')+'">'+fn(r).map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("");
+}
+function draw(){
+ const r=rows.find(x=>x.sessions===selected);
+ const p=data.trials.find(x=>x.sessions===selected&&x.arm!=="B");
+ get("charts").innerHTML=chart("Mean fleet memory",["m5_mib","native_mib","pulse_mib"],r.m5_mib,n=>fixed(n)+" MiB")+
+ chart("Scheduled build p99",["m5_p99_ms","native_p99_ms","pulse_p99_ms"],r.p99_limit_ms,fmt);
+ get("details").textContent="M6 restored during idle "+p.early+" times and on arrival "+p.on_arrival+" times. First builds after waits had a p99 of "+fmt(p.wake_p99_ms)+". Other builds had a p99 of "+fmt(p.steady_p99_ms)+".";
+ get("metrics").innerHTML=table(t=>[t.sessions,t.builds_per_arm,pct(t.m5_saved_pct),pct(t.saved_pct),pass(t.memory_ok),pct(t.p99_delta_pct),pass(t.latency_ok)]);
+ get("scores").innerHTML=table(t=>[t.sessions,fmt(t.m5_p99_ms),fmt(t.native_p99_ms),fmt(t.pulse_p99_ms),pass(t.m5_pass),pass(t.native_pass),pass(t.pulse_pass)]);
+ for(const b of get("levels").querySelectorAll("button"))b.setAttribute("aria-pressed",+b.dataset.n===selected);
+}
+get("levels").onclick=e=>{if(e.target.dataset.n){selected=+e.target.dataset.n;draw()}};
+draw();
+</script>
+</html>

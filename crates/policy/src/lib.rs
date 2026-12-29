@@ -17,6 +17,10 @@ impl Limits {
         cap_mib: 1024,
         idle_ms: 3000,
     };
+    pub const PULSE: Self = Self {
+        cap_mib: 832,
+        idle_ms: 3000,
+    };
 
     pub fn new(cap_mib: u64, idle_ms: u64) -> Result<Self, &'static str> {
         if !(128..=Self::M3.cap_mib).contains(&cap_mib) || !cap_mib.is_multiple_of(64) {
@@ -46,6 +50,7 @@ pub enum Mode {
     Observe,
     Declared,
     Adaptive,
+    Pulse,
     Timer,
     Shadow,
 }
@@ -75,6 +80,7 @@ pub struct Policy {
     quiet: Option<u64>,
     samples: [Option<(u64, u64, u64)>; 2],
     attempted: bool,
+    skip_next: bool,
     flight: Option<Inflation>,
 }
 impl Policy {
@@ -84,16 +90,27 @@ impl Policy {
             ..Self::new(Mode::Adaptive, ram)
         }
     }
+    pub fn pulse(ram: u64, limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::new(Mode::Pulse, ram)
+        }
+    }
     pub fn new(mode: Mode, ram: u64) -> Self {
         Self {
             mode,
-            limits: Limits::M3,
+            limits: if mode == Mode::Pulse {
+                Limits::PULSE
+            } else {
+                Limits::M3
+            },
             ram,
             epoch: 0,
             until: None,
             quiet: None,
             samples: [None; 2],
             attempted: false,
+            skip_next: false,
             flight: None,
         }
     }
@@ -109,6 +126,9 @@ impl Policy {
         self.epoch = epoch;
         if self.until.is_none_or(|t| t <= now) && self.flight.is_none() {
             self.reset(Some(now));
+            // A command paid for the last restoration. Leave this whole wait
+            // to native reporting, including any renewal of its token.
+            self.attempted = std::mem::take(&mut self.skip_next);
         }
         self.until = Some(now.saturating_add(WAIT_TTL));
     }
@@ -122,7 +142,11 @@ impl Policy {
     pub fn arrive(&mut self) -> bool {
         self.until = None;
         self.reset(None);
-        self.flight.take().is_some()
+        let interrupted = self.flight.take().is_some();
+        if interrupted && self.mode == Mode::Pulse {
+            self.skip_next = true;
+        }
+        interrupted
     }
     pub fn exit(&mut self, now: u64) {
         self.reset(Some(now));
@@ -187,6 +211,12 @@ impl Policy {
                 return self.abort("timeout");
             }
             if actual.abs_diff(f.target) <= TOLERANCE {
+                if self.mode == Mode::Pulse {
+                    // Evicted cache pages stay cold after deflation. Return
+                    // capacity now, without seeing the next command's ETA.
+                    self.flight = None;
+                    return Restore("settled");
+                }
                 f.peak = f.peak.max(actual);
                 f.reduced = true;
                 return Hold("reduced");
@@ -214,7 +244,7 @@ impl Policy {
             return Hold("not_zero");
         }
         let mut amount = target(self.ram, a.min(b));
-        if self.mode == Mode::Adaptive {
+        if matches!(self.mode, Mode::Adaptive | Mode::Pulse) {
             // Test headroom against the smaller amount we would actually request.
             amount = amount.min(self.limits.cap_mib);
         }
@@ -224,7 +254,7 @@ impl Policy {
         // Native reporting can already return free pages. Avoid a wake penalty
         // unless both samples suggest the balloon would also displace file cache.
         // Available minus file pages is a heuristic, not an observed saving.
-        if self.mode == Mode::Adaptive && loose_a.max(loose_b) >= amount {
+        if matches!(self.mode, Mode::Adaptive | Mode::Pulse) && loose_a.max(loose_b) >= amount {
             return Hold("free_headroom");
         }
         if self.mode == Mode::Shadow {

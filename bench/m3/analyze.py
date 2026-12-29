@@ -62,6 +62,7 @@ def verify_commands(boot, arm, plan, commands, first_id=6):
 
 
 def actions(log, boot, arm, trace):
+    pulse = POLICIES.get(arm) == "pulse"
     positive = False
     reached = False
     inflations = []
@@ -87,10 +88,16 @@ def actions(log, boot, arm, trace):
         elif kind == "zero":
             require(positive and event["actual"]<=16 and event["elapsed_ns"]<=2e9,
                     "unconfirmed restoration")
+            if event["reason"]=="settled":
+                require(pulse and reached, "unverified early restoration")
+            elif pulse and reached:
+                raise ValueError("pulse held past settlement")
             restores.append(event)
             positive = False
         elif kind == "tick":
-            if positive and not reached and "reduced" in event["decision"]:
+            settled_pulse = pulse and event["decision"]=='Restore("settled")'
+            if positive and not reached and (settled_pulse or
+                    (not pulse and "reduced" in event["decision"])):
                 require(event["target"] == inflations[-1]["amount"] and
                         abs(event["actual"]-event["target"])<=16, "false settlement")
                 settled.append((event["ns"]-inflations[-1]["ns"])/1e6)
@@ -107,7 +114,7 @@ def actions(log, boot, arm, trace):
     return dict(inflations=len(inflations), settled=len(settled), skipped=vetoes, retries=retries,
                 settle_ms=st.median(settled) if settled else None,
                 restore_ms=st.median(r["elapsed_ns"]/1e6 for r in restores) if restores else None,
-                aborts=sum(r["reason"]!="arrival" for r in restores),
+                aborts=sum(r["reason"] not in ("arrival","settled") for r in restores),
                 refaults=probes[-1]["activity"]["refaults"]-probes[0]["activity"]["refaults"])
 
 
