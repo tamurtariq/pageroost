@@ -223,6 +223,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "pr-policy",
  "pr-protocol",
  "serde",
  "serde_json",
@@ -249,6 +250,10 @@ dependencies = [
  "libc",
  "pr-protocol",
 ]
+
+[[package]]
+name = "pr-policy"
+version = "0.1.0"
 
 [[package]]
 name = "pr-protocol"

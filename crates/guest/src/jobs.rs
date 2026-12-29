@@ -24,6 +24,7 @@ struct State {
     cancel: bool,
     last_epoch: u64,
     waiting: Option<u64>,
+    worker: Option<std::process::Child>,
     history: VecDeque<(Action, Outcome)>,
 }
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -39,8 +40,48 @@ pub fn setup() -> io::Result<()> {
     fs::create_dir(GROUP)?;
     fs::write(format!("{GROUP}/memory.max"), "1468006400")?;
     fs::write(format!("{GROUP}/pids.max"), "32")?;
+    fs::create_dir(WORKER)?;
+    fs::write(format!("{WORKER}/memory.max"), "33554432")?;
+    fs::write(format!("{WORKER}/pids.max"), "2")?;
     *STATE.lock().unwrap() = Some(State::default());
     Ok(())
+}
+
+const WORKER: &str = "/sys/fs/cgroup/worker";
+fn counter(path: &str, key: &str) -> io::Result<u64> {
+    fs::read_to_string(path)?
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .find_map(|(k, v)| (k == key).then(|| v.parse().ok()).flatten())
+        .ok_or_else(|| io::Error::other(format!("missing {key}")))
+}
+
+pub fn activity() -> io::Result<Option<pr_protocol::Activity>> {
+    let guard = STATE.lock().unwrap();
+    let Some(s) = guard.as_ref() else {
+        return Ok(None);
+    };
+    let running = counter(&format!("{WORKER}/cgroup.events"), "populated")? != 0;
+    if running != s.worker.is_some() {
+        return Err(io::Error::other("lost worker"));
+    }
+    Ok(Some(pr_protocol::Activity {
+        busy: s.active.is_some() || counter(&format!("{GROUP}/cgroup.events"), "populated")? != 0,
+        worker: if running {
+            Some(
+                fs::read_to_string("/work/project/count")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+            )
+        } else {
+            None
+        },
+        oom: counter("/proc/vmstat", "oom_kill")?,
+        tool_oom: counter(&format!("{GROUP}/memory.events"), "oom")?,
+        file_kib: counter("/proc/vmstat", "nr_file_pages")? * 4,
+        refaults: counter("/proc/vmstat", "workingset_refault_file")?,
+    }))
 }
 
 pub fn busy() -> bool {
@@ -48,7 +89,7 @@ pub fn busy() -> bool {
         .lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|s| s.active.is_some())
+        .is_some_and(|s| s.active.is_some() || s.worker.is_some())
 }
 
 fn reply(state: &State, boot: &str, id: u64, result: &str) -> Outcome {
@@ -75,6 +116,23 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
         return reply(s, boot, 0, "stale");
     }
     match job.action {
+        Action::Worker { enabled } => {
+            if s.active.is_some() || enabled == s.worker.is_some() {
+                return reply(s, boot, 0, "rejected");
+            }
+            let change = if enabled {
+                command(WORKER, "Worker", 0)
+                    .and_then(|mut c| c.stdout(Stdio::null()).stderr(Stdio::null()).spawn())
+                    .map(|child| s.worker = Some(child))
+            } else {
+                let child = s.worker.as_mut().unwrap();
+                child
+                    .kill()
+                    .and_then(|_| child.wait())
+                    .map(|_| s.worker = None)
+            };
+            reply(s, boot, 0, if change.is_ok() { "ok" } else { "error" })
+        }
         Action::Status => reply(s, boot, 0, "ok"),
         Action::WaitBegin { epoch } => {
             if s.active.is_some() || epoch <= s.last_epoch {
@@ -165,22 +223,17 @@ fn drain(mut pipe: impl Read) -> io::Result<(String, bool)> {
     Ok((String::from_utf8_lossy(&kept).into_owned(), truncated))
 }
 
-fn execute(
-    tool: pr_protocol::Tool,
-    value: u32,
-    budget: Duration,
-    start: Instant,
-) -> io::Result<Outcome> {
+fn command(group_name: &str, tool: &str, value: u32) -> io::Result<Command> {
     let group = File::options()
         .write(true)
-        .open(format!("{GROUP}/cgroup.procs"))?;
+        .open(format!("{group_name}/cgroup.procs"))?;
     let mut cmd = Command::new("/sbin/pr-tool");
     cmd.current_dir("/work/project")
         .env_clear()
         .env("PATH", "/usr/bin")
         .env("LC_ALL", "C")
         .env("TMPDIR", "/work/project")
-        .args([format!("{tool:?}"), value.to_string()])
+        .args([tool.to_owned(), value.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -199,7 +252,16 @@ fn execute(
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
+    Ok(cmd)
+}
+
+fn execute(
+    tool: pr_protocol::Tool,
+    value: u32,
+    budget: Duration,
+    start: Instant,
+) -> io::Result<Outcome> {
+    let mut child = command(GROUP, &format!("{tool:?}"), value)?.spawn()?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let out = thread::spawn(move || drain(stdout));
@@ -224,7 +286,7 @@ fn execute(
     for _ in 0..100 {
         // SAFETY: the direct child has been waited for. PID 1 now owns all orphans.
         let reaped = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if reaped < 0
+        if reaped <= 0
             && fs::read_to_string(format!("{GROUP}/cgroup.events"))?.contains("populated 0")
         {
             return Ok(Outcome {

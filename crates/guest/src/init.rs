@@ -131,6 +131,7 @@ fn respond(mut conn: File) -> io::Result<bool> {
         kernel: text("/proc/sys/kernel/osrelease")?,
         boot_id,
         available_kib,
+        activity: crate::jobs::activity()?,
         root_readonly,
         work_writable,
         reporting: reporting()?,

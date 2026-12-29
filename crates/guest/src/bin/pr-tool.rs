@@ -8,6 +8,18 @@ fn main() -> std::io::Result<()> {
     let value = args.next().unwrap().parse::<u32>().unwrap();
     let run = |program: &str, args: &[&str]| Err(process::Command::new(program).args(args).exec());
     match op.as_str() {
+        "Worker" => {
+            for n in 1_u64.. {
+                fs::write("count.tmp", n.to_string())?;
+                fs::rename("count.tmp", "count")?;
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        "Cache" => {
+            let mut file = fs::File::open("/fixture/cache")?;
+            let bytes = io::copy(&mut file, &mut io::sink())?;
+            println!("cached {bytes}");
+        }
         "Edit" => {
             let code = format!("unsigned calculate(unsigned x) {{ return x * 31u + {value}u; }}\n");
             fs::write("next.c", code)?;

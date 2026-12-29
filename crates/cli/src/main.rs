@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod controller;
 #[cfg(all(target_os = "linux", test))]
 mod tests;
 #[cfg(target_os = "linux")]

@@ -1,0 +1,268 @@
+//! One serialized writer per supervised VM. The root-only control socket sits
+//! outside the VMM jail. A disconnected client never causes a command retry.
+use crate::transport::{self, Stats, job, patch, stats};
+use anyhow::{Context, Result, bail, ensure};
+use pr_policy::{Decision, Mode, POLL, PROBE, Policy, TICK, TOLERANCE, WAKE};
+use pr_protocol::{Action, Job, Op, Outcome, Reply, VERSION, receive, send};
+use serde_json::{Value, json};
+#[cfg(test)]
+mod tests;
+use std::{
+    fs::File,
+    io::{self, Write},
+    os::unix::{
+        io::AsRawFd,
+        net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    thread,
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Control {
+    Off,
+    Observe,
+    Shadow,
+    Declared,
+    Timer,
+}
+fn ns() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: t is valid writable storage for CLOCK_MONOTONIC.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) },
+        0
+    );
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+fn ms() -> u64 {
+    ns() / 1_000_000
+}
+
+pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
+    let mut stream = UnixStream::connect(base.join("control.sock"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    send(
+        &mut stream,
+        &Job {
+            version: VERSION,
+            boot_id: boot.into(),
+            action,
+        },
+    )?;
+    let out: Outcome = receive(&mut stream)?;
+    ensure!(out.boot_id == boot, "stale actor");
+    Ok(out)
+}
+
+pub struct Actor<'a> {
+    root: &'a Path,
+    hello: &'a Reply,
+    device: bool,
+    control: Control,
+    listener: UnixListener,
+    log: File,
+    policy: Policy,
+    next_tick: u64,
+    next_probe: u64,
+    last: Stats,
+    expected: u64,
+    available: u64,
+}
+impl<'a> Actor<'a> {
+    pub fn open(
+        base: &Path,
+        root: &'a Path,
+        hello: &'a Reply,
+        control: Control,
+        device: bool,
+    ) -> Result<Self> {
+        let mode = match control {
+            Control::Off => bail!("controller disabled"),
+            Control::Declared => Mode::Declared,
+            Control::Timer => Mode::Timer,
+            Control::Observe => Mode::Observe,
+            Control::Shadow => Mode::Shadow,
+        };
+        ensure!(
+            hello.activity.is_some(),
+            "controller needs M3 guest telemetry"
+        );
+        let listener = UnixListener::bind(base.join("control.sock"))?;
+        let log = File::create_new(base.join("policy.jsonl"))?;
+        let mut actor = Self {
+            root,
+            hello,
+            device,
+            control,
+            listener,
+            log,
+            policy: Policy::new(mode, 2048),
+            next_tick: 0,
+            next_probe: 0,
+            last: Stats::default(),
+            expected: 0,
+            available: 0,
+        };
+        actor.tick()?;
+        Ok(actor)
+    }
+    fn record(&mut self, mut line: Value) -> Result<()> {
+        line["ns"] = ns().into();
+        line["boot"] = self.hello.boot_id.clone().into();
+        writeln!(self.log, "{line}")?;
+        Ok(())
+    }
+    fn refresh(&mut self) -> Result<()> {
+        if self.device {
+            self.last = stats(self.root)?;
+        }
+        Ok(())
+    }
+    fn zero(&mut self, why: &str) -> Result<()> {
+        let start = ns();
+        patch(self.root, 0)?;
+        self.expected = 0;
+        loop {
+            self.refresh()?;
+            ensure!(
+                ns() - start <= WAKE * 1_000_000,
+                "wake timeout, quarantining"
+            );
+            if self.last.target_mib == 0 && self.last.actual_mib <= TOLERANCE {
+                return self.record(json!({"event":"zero","reason":why,"actual":self.last.actual_mib,"elapsed_ns":ns()-start}));
+            }
+            thread::sleep(Duration::from_millis(POLL))
+        }
+    }
+    fn tick(&mut self) -> Result<()> {
+        let start = ms();
+        self.next_tick = start + TICK;
+        if start >= self.next_probe {
+            self.next_probe = start + PROBE;
+            let r = transport::request(self.root, Op::Probe)?;
+            transport::verify(
+                &r,
+                &self.hello.image,
+                &self.hello.profile,
+                self.hello.reporting,
+            )?;
+            ensure!(r.boot_id == self.hello.boot_id, "stale generation");
+            let activity = r.activity.context("lost telemetry")?;
+            ensure!(activity.oom == 0 && activity.tool_oom == 0, "guest OOM");
+            self.available = r.available_kib / 1024;
+            self.policy.probe(
+                ms(),
+                (ms() - start <= 2000).then_some(self.available),
+                activity.busy || activity.worker.is_some(),
+            );
+            self.record(json!({"event":"probe","activity":activity,"available":self.available}))?;
+        }
+        self.refresh()?;
+        let decision = self
+            .policy
+            .tick(ms(), self.last.target_mib, self.last.actual_mib);
+        self.record(
+            json!({"event":"tick","decision":format!("{decision:?}"),"actual":self.last.actual_mib,
+            "target":self.last.target_mib,"available":self.available}),
+        )?;
+        match decision {
+            Decision::Inflate(amount) => {
+                self.expected = amount;
+                patch(self.root, amount)?;
+                self.record(json!({"event":"inflate","amount":amount}))?;
+            }
+            Decision::Restore(reason) => self.zero(reason)?,
+            _ => ensure!(
+                self.last.target_mib == self.expected,
+                "unowned balloon target"
+            ),
+        }
+        Ok(())
+    }
+    fn forward(&mut self, msg: Job) -> Result<Outcome> {
+        let start = ns();
+        let exec = matches!(msg.action, Action::Exec { .. });
+        let restore = match msg.action {
+            Action::Exec { .. } | Action::Worker { .. } => self.policy.arrive(),
+            Action::WaitEnd { epoch } => self.policy.end(epoch),
+            _ => false,
+        };
+        if restore {
+            self.zero("arrival")?;
+        }
+        if exec && self.device {
+            self.refresh()?;
+            ensure!(
+                self.last.target_mib == 0 && self.last.actual_mib <= TOLERANCE,
+                "unsafe dispatch"
+            );
+        }
+        let dispatch = ns();
+        let result = job(self.root, &self.hello.boot_id, msg.action.clone())?;
+        let now = ms();
+        match msg.action {
+            Action::WaitBegin { epoch } if result.state == "ok" => self.policy.begin(now, epoch),
+            Action::Exec { .. } if result.state == "exited" => self.policy.exit(now),
+            _ => {}
+        }
+        self.record(json!({"event":"command","action":msg.action,"state":result.state,
+            "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib}))?;
+        Ok(result)
+    }
+    pub fn step(&mut self) -> Result<()> {
+        let mut fd = libc::pollfd {
+            fd: self.listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live descriptor, one writable pollfd.
+        let ready = unsafe {
+            libc::poll(
+                &mut fd,
+                1,
+                self.next_tick.saturating_sub(ms()).min(25) as i32,
+            )
+        };
+        if ready < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(e.into());
+        }
+        if ready > 0 {
+            let (mut conn, _) = self.listener.accept()?;
+            let short = Some(Duration::from_millis(250));
+            conn.set_read_timeout(short)?;
+            conn.set_write_timeout(short)?;
+            if let Ok(msg) = receive::<Job>(&mut conn) {
+                let reply = if msg.version == VERSION && msg.boot_id == self.hello.boot_id {
+                    self.forward(msg)?
+                } else {
+                    Outcome {
+                        boot_id: self.hello.boot_id.clone(),
+                        state: "stale".into(),
+                        ..Default::default()
+                    }
+                };
+                let _ = send(&mut conn, &reply);
+            }
+        }
+        if ms() >= self.next_tick {
+            self.tick()?;
+        }
+        Ok(())
+    }
+    pub fn stop(&mut self) -> Result<()> {
+        if self.expected > 0 && matches!(self.control, Control::Declared | Control::Timer) {
+            self.zero("stop")?;
+        }
+        Ok(())
+    }
+}

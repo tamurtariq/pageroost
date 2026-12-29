@@ -1,3 +1,4 @@
+use crate::controller::{Actor, Control, submit};
 use crate::transport::{Mode, configure, job, ready, request, verify};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -68,6 +69,8 @@ enum Action {
         id: String,
         #[arg(long, value_enum, default_value = "reporting")]
         mode: Mode,
+        #[arg(long, value_enum, default_value = "off")]
+        policy: Control,
         #[arg(long,default_value=PROFILE)]
         profile: String,
         #[arg(long)]
@@ -291,6 +294,7 @@ fn boot(
     timeout: Duration,
     profile: &str,
     mode: Mode,
+    policy: Control,
 ) -> Result<String> {
     let slot = jail.slot;
     let root = Path::new(slot.root);
@@ -336,16 +340,37 @@ fn boot(
         fs::metadata(format!("/proc/{pid}"))?.uid() == slot.uid,
         "VMM privilege drop failed"
     );
+    let mut actor = if policy != Control::Off {
+        Some(Actor::open(
+            Path::new(slot.base),
+            root,
+            &health,
+            policy,
+            mode != Mode::Stock,
+        )?)
+    } else {
+        None
+    };
     println!(
         "{}",
-        json!({"id":slot.name,"cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
+        json!({"id":slot.name,"policy":format!("{policy:?}"),"cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
     if interactive {
         while !Path::new(slot.base).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
             jail.check()?;
-            thread::sleep(Duration::from_millis(25));
+            if let Some(actor) = actor.as_mut() {
+                if let Err(error) = actor.step() {
+                    let _ = actor.stop();
+                    return Err(error).context("controller quarantined session");
+                }
+            } else {
+                thread::sleep(Duration::from_millis(25));
+            }
         }
+    }
+    if let Some(actor) = actor.as_mut() {
+        actor.stop()?;
     }
     let bye = request(root, Op::Shutdown)?;
     ensure!(bye.boot_id == hello.boot_id, "shutdown identity mismatch");
@@ -359,9 +384,18 @@ fn session(
     slot: Slot,
     profile: &str,
     mode: Mode,
+    policy: Control,
 ) -> Result<String> {
     let mut jail = Jail::reserve(slot)?;
-    let result = boot(&mut jail, cache, interactive, timeout, profile, mode);
+    let result = boot(
+        &mut jail,
+        cache,
+        interactive,
+        timeout,
+        profile,
+        mode,
+        policy,
+    );
     if result.is_err()
         && let Ok(log) = fs::read_to_string(Path::new(slot.base).join("console.log"))
     {
@@ -418,7 +452,14 @@ fn command(id: &str, action: Work) -> Result<()> {
         }
         other => other,
     };
-    let result = job(root, &generation, action)?;
+    let base = Path::new(slot(id)?.base);
+    let result = if base.join("control.sock").try_exists()?
+        && !matches!(action, Work::Status | Work::Cancel { .. })
+    {
+        submit(base, &generation, action)?
+    } else {
+        job(root, &generation, action)?
+    };
     println!("{}", serde_json::to_string(&result)?);
     ensure!(
         result.state == "ok" || (result.state == "exited" && result.exit == Some(0)),
@@ -474,7 +515,14 @@ pub fn run() -> Result<()> {
             profile,
             id,
             mode,
+            policy,
         } => {
+            ensure!(
+                policy == Control::Off
+                    || (profile == CODING
+                        && (mode == Mode::Reporting || policy == Control::Observe)),
+                "policy needs a coding guest with reporting"
+            );
             ensure!(profile == PROFILE || profile == CODING, "unknown profile");
             session(
                 &cache,
@@ -483,6 +531,7 @@ pub fn run() -> Result<()> {
                 slot(&id)?,
                 &profile,
                 mode,
+                policy,
             )?;
         }
         Action::Inspect { id } => println!("{}", serde_json::to_string_pretty(&inspect(&id)?)?),
@@ -514,6 +563,7 @@ pub fn run() -> Result<()> {
                     slot,
                     PROFILE,
                     Mode::Reporting,
+                    Control::Off,
                 )?;
                 ensure!(seen.insert(boot_id), "duplicate guest boot ID");
                 ensure!(!Path::new(slot.base).exists(), "residual M1 jail");

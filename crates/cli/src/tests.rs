@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-fn healthy() -> Reply {
+pub(crate) fn healthy() -> Reply {
     Reply {
         version: VERSION,
         op: Op::Probe,
@@ -22,6 +22,7 @@ fn healthy() -> Reply {
         work_writable: true,
         reporting: true,
         memory_controller: true,
+        activity: None,
     }
 }
 

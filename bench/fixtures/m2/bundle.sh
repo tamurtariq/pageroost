@@ -3,6 +3,10 @@
 set -euo pipefail
 root=$1
 mkdir -p "$root/fixture"
+# Sparse diagnostic file for the optional M3 cache pressure trace.
+if [[ ${PAGEROOST_M3:-0} == 1 ]]; then
+    truncate -s 1088M "$root/fixture/cache"
+fi
 cp bench/fixtures/m2/{Makefile,main.c} "$root/fixture"
 cp -L "$(gcc -print-file-name=crt1.o)" "$root/fixture/crt1.o"
 for bin in /usr/bin/{gcc,as,ld,make,grep} "$(gcc -print-prog-name=cc1)"; do

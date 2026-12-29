@@ -139,7 +139,7 @@ class VM:
               out["exit"] == 0 and not out["truncated"] and not out["stderr"], out)
         expected = {"edit": f"edited {value}", "search": "65536", "build": "",
                     "test": f"PASS {value}", "verify": f"verified {value} {self.boot}",
-                    "hold": "touched 768 MiB", "burst": "touched 768 MiB"}
+                    "cache": f"cached {1088*MIB}", "hold": "touched 768 MiB", "burst": "touched 768 MiB"}
         check(out["stdout"].strip() == expected[tool], out)
         return out
 
@@ -164,7 +164,7 @@ class VM:
 
 
 @contextlib.contextmanager
-def launch(cli, cache, parent, slot, arm):
+def launch(cli, cache, parent, slot, arm, *, policy="off", vm_type=VM):
     base = Path(f"/srv/pageroost-{slot}")
     check(not base.exists(), f"{slot} in use")
     leaf = parent/slot
@@ -175,14 +175,14 @@ def launch(cli, cache, parent, slot, arm):
         with (leaf/"cgroup.procs").open("w") as group:
             fd = group.fileno()
             owner = subprocess.Popen([cli, "create", "--id", slot, "--cache", cache,
-                                      "--profile", "offline-coding-v1", "--mode", MODES[arm]],
+                                      "--profile", "offline-coding-v1", "--mode", MODES[arm], "--policy", policy],
                                      stdout=subprocess.PIPE, text=True, pass_fds=(fd,),
                                      preexec_fn=lambda: os.write(fd, b"0"))
         with selectors.DefaultSelector() as sel:
             sel.register(owner.stdout, selectors.EVENT_READ)
             check(sel.select(30), "boot timeout")
         info = json.loads(owner.stdout.readline())
-        vm = VM(slot, arm, leaf, info)
+        vm = vm_type(slot, arm, leaf, info)
         pids = (leaf/"cgroup.procs").read_text().split()
         check(str(vm.pid) in pids and str(owner.pid) in pids, ("bad membership", pids))
         check(info["guest"]["reporting"] == (arm == "B"), info)

@@ -13,6 +13,7 @@ const MAX: usize = 65536;
 pub enum Tool {
     Edit,
     Search,
+    Cache,
     Build,
     Test,
     Verify,
@@ -41,6 +42,9 @@ pub enum Action {
         epoch: u64,
     },
     Status,
+    Worker {
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,6 +111,18 @@ pub struct Reply {
     pub work_writable: bool,
     pub reporting: bool,
     pub memory_controller: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Activity {
+    pub busy: bool,
+    pub worker: Option<u64>,
+    pub oom: u64,
+    pub tool_oom: u64,
+    pub file_kib: u64,
+    pub refaults: u64,
 }
 
 pub fn receive<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {

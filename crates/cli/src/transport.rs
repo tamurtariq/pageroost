@@ -15,7 +15,7 @@ fn socket(path: &Path) -> Result<UnixStream> {
     s.set_write_timeout(timeout)?;
     Ok(s)
 }
-fn api(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Result<()> {
+fn exchange(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Result<Vec<u8>> {
     let mut s = socket(&root.join("api.sock"))?;
     write!(
         s,
@@ -38,7 +38,49 @@ fn api(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Res
         msg.split_whitespace().nth(1) == Some(status),
         "{route}: {msg}"
     );
-    Ok(())
+    let offset = response.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4;
+    let length = msg
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .map(|(_, v)| v.trim().parse::<usize>())
+        .transpose()?
+        .unwrap_or(0);
+    ensure!(
+        length <= 16384 && response.len() <= offset + length,
+        "invalid API body"
+    );
+    let n = response.len();
+    response.resize(offset + length, 0);
+    s.read_exact(&mut response[n..])?;
+    Ok(response.split_off(offset))
+}
+fn api(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Result<()> {
+    exchange(root, method, route, data, status).map(drop)
+}
+#[derive(serde::Deserialize, Debug, Clone, Copy, Default)]
+pub struct Stats {
+    pub target_mib: u64,
+    pub actual_mib: u64,
+}
+pub fn stats(root: &Path) -> Result<Stats> {
+    Ok(serde_json::from_slice(&exchange(
+        root,
+        "GET",
+        "/balloon/statistics",
+        &[],
+        "200",
+    )?)?)
+}
+pub fn patch(root: &Path, mib: u64) -> Result<()> {
+    api(
+        root,
+        "PATCH",
+        "/balloon",
+        &serde_json::to_vec(&json!({"amount_mib":mib}))?,
+        "204",
+    )
 }
 pub fn ready(root: &Path) -> Result<()> {
     api(root, "GET", "/", &[], "200")

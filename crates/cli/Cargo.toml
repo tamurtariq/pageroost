@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+pr-policy = { path = "../policy" }
 pr-protocol = { path = "../protocol" }
 anyhow.workspace = true
 clap.workspace = true
