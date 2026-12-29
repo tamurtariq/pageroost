@@ -7,6 +7,7 @@ check:
     python3 -m unittest discover -s bench/m5
     python3 -m unittest discover -s bench/m6
     python3 -m unittest discover -s bench/m7
+    python3 -m unittest discover -s bench/m8
 
 m7-guest:
     bash scripts/m7-build.sh

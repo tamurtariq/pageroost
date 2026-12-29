@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod controller;
+#[cfg(target_os = "linux")]
+mod placement;
 #[cfg(all(target_os = "linux", test))]
 mod tests;
 #[cfg(target_os = "linux")]

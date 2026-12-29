@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PageRoost · M8 fleet comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vw;max-width:1140px;color:#172b33;background:#faf9f5;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(2rem,5vw,3.8rem);letter-spacing:-.055em;line-height:1.1;margin:20px 0 12px}h2{font-size:1.1rem;margin:0 0 14px}
+header,footer{border-top:2px solid;padding:16px 0}header,.tag{font:600 13px ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase}
+p,footer{color:#465c63}nav,section{display:flex;gap:12px;flex-wrap:wrap;margin:24px 0}button{background:white;border:1px solid #b4c4c6;padding:10px 16px;color:inherit;border-radius:6px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#163c46;color:white}article{flex:1;min-width:min(100%,310px);background:white;border:1px solid #d8deda;padding:22px;border-radius:10px}
+strong{display:block;font-size:1.7rem;letter-spacing:-.03em;margin:10px 0 0}small{font-size:14px;color:#466169}.row{display:flex;justify-content:space-between;gap:12px;margin-top:16px}
+.track{position:relative;height:12px;background:#eff1ed;margin:6px 0}.bar{height:100%}.m8{background:#00766a}.native{background:#3a639e}.m7{background:#aa642a}
+.marker{position:absolute;top:-4px;height:20px;border-left:2px dashed #172b33}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:12px;text-align:right;border-bottom:1px solid #d4dcd7}th:first-child,td:first-child{text-align:left}
+#errors{color:#933811}footer{margin-top:36px;font-size:14px}
+</style>
+<header>PageRoost &nbsp; / &nbsp; M8 &nbsp; &nbsp; · &nbsp; &nbsp; CPU placement</header>
+<h1>Concurrent builds on WSL2</h1>
+<p id="host"></p>
+<nav id="levels" aria-label="Concurrent sessions"></nav>
+<main aria-live="polite">
+<p id="errors"></p>
+<h2>Primary comparison</h2>
+<div id="metrics"></div>
+<section id="charts"></section>
+<section id="repeat"></section>
+<h2>vCPU scheduling during measurement</h2>
+<div id="traffic" class="scroll"></div>
+<p>Wait is cumulative runnable time spent waiting for a Linux CPU, summed across vCPU threads. It excludes time outside the WSL2 VM. Each sample checks the vCPU affinity mask. A fixed mask cannot reserve a core on Windows.</p>
+<p id="placement"></p>
+<h2>Session density under the fixed p99 budget</h2>
+<div id="density" class="scroll"></div>
+<p id="notes"></p>
+<h2>Builds above the fixed budget</h2>
+<div id="tail" class="scroll"></div>
+<p>The last two columns count late builds that immediately followed a wait and those whose guest tool alone exceeded the budget. The two groups can overlap.</p>
+<h2>Memory savings against native reporting</h2>
+<div id="memory" class="scroll"></div>
+<p>Compare M8 to the fresh M7 control at the same concurrency. The historical M7 column comes from the earlier WSL2 pilot.</p>
+<details>
+<summary>Inspect each 20-second cycle</summary>
+<p>Each cell shows the slowest build and the number over budget in that cycle. Full-run p99 uses every build across all cycles.</p>
+<div id="windows" class="scroll"></div>
+</details>
+</main>
+<footer>Native uses free-page reporting alone. M7 and M8 also reclaim up to 832 MiB after three seconds of declared idle. Mean memory covers the parent cgroup including file cache. Build latency starts at scheduled arrival and includes wake-up. Each point is one fleet run. All use persistent vsock. The largest tested level is a limit of the experiment.</footer>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const names={m8:'M8',m7:'M7',native:'Native'};
+const keys=Object.keys(names);
+const fmt=(x,d=1)=>Number.isFinite(x)?x.toFixed(d):'—';
+const delta=x=>Number.isFinite(x)?(x>0?'+':'')+fmt(x,2)+'%':'—';
+const table=(columns,rows)=>'<table><thead><tr>'+columns.map(k=>'<th scope="col">'+k+'</th>').join('')+
+ '</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+const meta=data.meta;
+el('host').textContent=meta.kernel+'  ·  '+meta.cpu+'  ·  '+meta.limit_mib/1024+' GiB fleet cap  ·  Seed '+meta.seed;
+function draw(n){
+ const row=data.comparisons.find(r=>r.sessions===n);
+ const byKey=Object.fromEntries(data.trials.filter(r=>r.sessions===n).map(r=>[r.label,r]));
+ el('levels').innerHTML=data.comparisons.map(r=>'<button data-n="'+r.sessions+'" aria-pressed="'+(r.sessions===n)+'">'+r.sessions+' sessions</button>').join('');
+ el('errors').textContent=(data.same_binary_as_m7&&data.same_guest_as_m7?'':'Local artifacts differ from the historical M7 pilot. ')+data.failures.filter(e=>e.sessions===n).map(e=>names[e.label]+' failed. '+e.error).join(' · ');
+ const card=(label,value,note)=>'<article><span class="tag">'+label+'</span><strong>'+value+'</strong><small>'+note+'</small></article>';
+ el('metrics').innerHTML='<section>'+
+   card('M8 vs native',delta(-row.native_saved_pct),'Mean memory change')+
+   card('M8 vs native',delta(row.native_p99_delta_pct),'Build p99 change')+
+   card('M8 vs M7',delta(row.m7_p99_delta_pct),'Build p99 change')+'</section>';
+ function bars(title,metric,unit,max,marker,note){
+   const values=keys.map(k=>byKey[k]?.[metric]);
+   max=Math.max(max,...values.map(x=>x||0));
+   const marks=marker?'<span class="marker" style="left:'+marker/max*100+'%"></span>':'';
+   return '<article><h2>'+title+'</h2><small>'+note+'</small>'+keys.map((k,i)=>
+     '<div class="row"><span>'+names[k]+'</span><b>'+fmt(values[i])+' '+unit+'</b></div><div class="track">'+marks+
+     '<div class="bar '+k+'" style="width:'+(values[i]||0)/max*100+'%"></div></div>').join('')+'</article>';
+ }
+ el('charts').innerHTML=bars('Mean fleet memory','mean_mib','MiB',meta.limit_mib,0,'Scale begins at zero and ends at the fleet cap')+
+   bars('Build p99','p99_ms','ms',row.density_budget_ms*1.1,row.density_budget_ms,'Dashed line marks the fixed '+fmt(row.density_budget_ms,3)+' ms budget');
+ el('traffic').innerHTML=table(['Supervisor','Migrations','Run queue wait','vCPU time','Builds','Cap hits in window'],keys.map(k=>{
+   const r=byKey[k];return r?[names[k],r.migrations,fmt(r.runnable_wait_ms)+' ms',fmt(r.vcpu_s,2)+' s',r.builds,r.cap_events_window]:[names[k],'Failed','—','—','—','—'];
+ }));
+ el('placement').textContent='WSL2 logical CPUs by sibling group · '+[...new Set(Object.values(meta.topology))].join(' / ')+'. M8 takes one logical CPU per group before using siblings. M7 and native allow all CPUs.';
+ el('density').innerHTML=table(['Sessions','Window',...keys.map(k=>names[k]+' p99')],data.comparisons.map(r=>
+  [r.sessions,meta.cycles[r.sessions]*20+' s',...keys.map(k=>r[k+'_complete']?fmt(r[k+'_p99_ms'])+' ms · '+(r[k+'_density_pass']?'Pass':'Miss'):'Failed')]));
+ el('notes').textContent='The separate 110% native p99 target at '+n+' sessions '+(row.relative_limit_ms?'was '+fmt(row.relative_limit_ms)+' ms. M8 '+(row.latency_ok?'met':'missed')+' it.':'could not be evaluated.');
+ el('tail').innerHTML=table(['Supervisor','p95','Over budget','After wait','Guest over budget'],keys.map(k=>{
+   const r=byKey[k];return r?[names[k],fmt(r.p95_ms)+' ms',r.over_budget+' / '+r.builds,r.wakes_over_budget,r.guest_over_budget]:[names[k],'Failed','—','—','—'];
+ }));
+ el('memory').innerHTML=table(['Sessions','Historical M7','Fresh M7','M8','M8 vs fresh M7'],data.comparisons.map(r=>
+  [r.sessions,delta(r.historical_saved_pct),delta(r.m7_saved_vs_native_pct),delta(r.native_saved_pct),
+  Number.isFinite(r.m7_saved_mib)?fmt(Math.abs(r.m7_saved_mib))+' MiB '+(r.m7_saved_mib>=0?'less':'more'):'—']));
+ const checks=data.checks.filter(r=>r.sessions===n);
+ el('repeat').innerHTML=checks.length?'<article><h2>Separate checks at '+n+' sessions</h2><div class="scroll">'+
+   table(['Trial','Mean MiB','Build p99','Fixed budget','Late builds','Migrations','Queue wait'],checks.map(r=>[
+     r.run==='siblings'?'M8 · SMT siblings':names[r.label]+' · reversed',fmt(r.mean_mib),fmt(r.p99_ms)+' ms',
+     r.p99_ms<=row.density_budget_ms?'Pass':'Miss',r.over_budget+' / '+r.builds,r.migrations,fmt(r.runnable_wait_ms)+' ms']))+
+   '</div><p>The reverse run changes the order of the three fleets. The sibling check lets the vCPU use either thread on its assigned core. It runs separately without paired controls. Neither check replaces the primary results.</p></article>':'';
+ el('windows').innerHTML=table(['Cycle',...keys.map(k=>names[k])],
+   Array.from({length:meta.cycles[n]},(_,i)=>[i+1,...keys.map(k=>{
+     const point=data.windows.find(w=>w.sessions===n&&w.label===k&&w.cycle===i+1);
+     return point?fmt(point.max_ms)+' ms · '+point.over_budget+' / '+point.builds+' late':'—';
+   })]));
+}
+el('levels').onclick=e=>{if(e.target.dataset.n)draw(Number(e.target.dataset.n))};
+draw(data.comparisons.at(-1).sessions);
+</script>
+</html>

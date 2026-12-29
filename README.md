@@ -1,8 +1,10 @@
 # PageRoost
 
-**M7 · Persistent vsock for sustained workloads**
+**M8 · CPU placement for concurrent builds**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M8 WSL2 pilot](docs/m8.md) tested core-first vCPU placement on the M7 guest. With `--spread-vcpus`, p99 was **50.0 ms at four sessions** and **59.3 ms at six**. Mean memory savings versus native reporting were 6.15–7.57% across the primary matrix. At eight sessions, single-thread affinity missed the latency budget twice, including a 1.22 s p99 in the repeat. A separate `--spread-vcpus --allow-siblings` trial reached **57.0 ms** at eight by allowing both threads of each assigned core. Scheduling remains unrestricted by default. No increase in sustainable session density has been established.
 
 The [M7 WSL2 pilot](docs/m7.md) completed 2,496 measured builds across nine fleets. M7 used **18 supervisor streams** across 4, 6 and 8 sessions, compared with 5,367 connections for the M6 control. Both finished without retries. At eight sessions M7 saved **6.43%** mean memory versus native reporting and recorded **98.4 ms p99**, versus 99.0 ms for M6 and 120.1 ms for native. M7 missed the fixed 62.3 ms density threshold at every level. Persistent transport remains opt-in with `--persistent-vsock` on an M7 guest.
 

@@ -108,6 +108,12 @@ enum Action {
         /// Reuse one ordered vsock stream per supervisor (M7 guest required).
         #[arg(long, env = "PAGEROOST_PERSISTENT_VSOCK")]
         persistent_vsock: bool,
+        /// Bind single-vCPU guests by slot, using distinct cores before SMT siblings.
+        #[arg(long, env = "PAGEROOST_SPREAD_VCPUS")]
+        spread_vcpus: bool,
+        /// Let the vCPU use any allowed SMT sibling of its selected core.
+        #[arg(long, env = "PAGEROOST_ALLOW_SIBLINGS", requires = "spread_vcpus")]
+        allow_siblings: bool,
         /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
         #[arg(long)]
         max_balloon_mib: Option<u64>,
@@ -384,6 +390,12 @@ fn boot(
         fs::metadata(format!("/proc/{pid}"))?.uid() == slot.uid,
         "VMM privilege drop failed"
     );
+    let placement = config
+        .spread_vcpus
+        .then(|| {
+            crate::placement::spread(pid, (slot.cid - FIRST.cid) as usize, config.allow_siblings)
+        })
+        .transpose()?;
     let mut actor = if policy != Control::Off {
         Some(Actor::open(
             Path::new(slot.base),
@@ -399,6 +411,7 @@ fn boot(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
             "persistent_vsock": config.persistent,
+            "placement": placement,
             "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
@@ -564,6 +577,8 @@ pub fn run() -> Result<()> {
             mode,
             policy,
             persistent_vsock,
+            spread_vcpus,
+            allow_siblings,
             max_balloon_mib,
             idle_ms,
         } => {
@@ -580,6 +595,8 @@ pub fn run() -> Result<()> {
             );
             let mut config = Config::new(policy, max_balloon_mib, idle_ms)?;
             config.persistent = persistent_vsock;
+            config.spread_vcpus = spread_vcpus;
+            config.allow_siblings = allow_siblings;
             session(
                 &cache,
                 true,

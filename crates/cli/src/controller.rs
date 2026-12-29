@@ -47,6 +47,8 @@ pub struct Config {
     pub policy: Control,
     pub limits: Limits,
     pub persistent: bool,
+    pub spread_vcpus: bool,
+    pub allow_siblings: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -69,6 +71,8 @@ impl Config {
             policy,
             limits,
             persistent: false,
+            spread_vcpus: false,
+            allow_siblings: false,
         })
     }
 }
