@@ -5,7 +5,75 @@ use std::io::{self, Read, Write};
 pub const VERSION: u32 = 1;
 pub const PORT: u32 = 5000;
 pub const PROFILE: &str = "minimal-v1";
+pub const CODING: &str = "offline-coding-v1";
 const MAX: usize = 65536;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Edit,
+    Search,
+    Build,
+    Test,
+    Verify,
+    Burst,
+    Hold,
+    Flood,
+    Sleep,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Exec {
+        id: u64,
+        tool: Tool,
+        value: u32,
+        timeout_ms: u32,
+    },
+    Cancel {
+        id: u64,
+    },
+    WaitBegin {
+        epoch: u64,
+    },
+    WaitEnd {
+        epoch: u64,
+    },
+    Status,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub version: u32,
+    pub boot_id: String,
+    pub action: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Wire {
+    Control(Request),
+    Work(Job),
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    pub boot_id: String,
+    pub id: u64,
+    pub state: String,
+    pub exit: Option<i32>,
+    pub signal: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub elapsed_us: u64,
+    pub active: Option<u64>,
+    pub waiting: Option<u64>,
+    pub latest: u64,
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

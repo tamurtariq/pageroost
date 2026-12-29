@@ -27,8 +27,8 @@ fn healthy() -> Reply {
 
 #[test]
 fn reject_wrong_or_incomplete_guest() {
-    verify(&healthy(), "expected").unwrap();
-    assert!(verify(&healthy(), "other").is_err());
+    verify(&healthy(), "expected", PROFILE, true).unwrap();
+    assert!(verify(&healthy(), "other", PROFILE, true).is_err());
     for reply in [
         Reply {
             pid: 2,
@@ -55,7 +55,7 @@ fn reject_wrong_or_incomplete_guest() {
             ..healthy()
         },
     ] {
-        assert!(verify(&reply, "expected").is_err());
+        assert!(verify(&reply, "expected", PROFILE, true).is_err());
     }
 }
 

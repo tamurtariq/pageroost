@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use pr_protocol::{Op, PORT, PROFILE, Reply, Request, VERSION, receive, send};
+use pr_protocol::{Op, PORT, Reply, Request, VERSION, receive, send};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -46,7 +46,13 @@ pub fn ready(root: &Path) -> Result<()> {
 fn put(root: &Path, route: &str, body: Value) -> Result<()> {
     api(root, "PUT", route, &serde_json::to_vec(&body)?, "204")
 }
-pub fn configure(root: &Path, cid: u32) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Mode {
+    Stock,
+    Passive,
+    Reporting,
+}
+pub fn configure(root: &Path, cid: u32, mode: Mode) -> Result<()> {
     put(
         root,
         "/machine-config",
@@ -64,11 +70,13 @@ pub fn configure(root: &Path, cid: u32) -> Result<()> {
             json!({"drive_id":name,"path_on_host":format!("/{name}.ext4"),"is_root_device":is_root,"is_read_only":is_root}),
         )?;
     }
-    put(
-        root,
-        "/balloon",
-        json!({"amount_mib":0,"deflate_on_oom":true,"stats_polling_interval_s":1,"free_page_reporting":true}),
-    )?;
+    if mode != Mode::Stock {
+        put(
+            root,
+            "/balloon",
+            json!({"amount_mib":0,"deflate_on_oom":true,"stats_polling_interval_s":1,"free_page_reporting":mode==Mode::Reporting}),
+        )?;
+    }
     put(
         root,
         "/vsock",
@@ -77,7 +85,7 @@ pub fn configure(root: &Path, cid: u32) -> Result<()> {
     put(root, "/actions", json!({"action_type":"InstanceStart"}))
 }
 
-pub fn request(root: &Path, op: Op) -> Result<Reply> {
+fn bridge(root: &Path) -> Result<UnixStream> {
     let mut stream = socket(&root.join("vsock.sock"))?;
     writeln!(stream, "CONNECT {PORT}")?;
     let mut buf = Vec::new();
@@ -94,6 +102,29 @@ pub fn request(root: &Path, op: Op) -> Result<Reply> {
     ack.strip_prefix("OK ")
         .context("vsock CONNECT failed")?
         .parse::<u32>()?;
+    Ok(stream)
+}
+pub fn job(
+    root: &Path,
+    boot_id: &str,
+    action: pr_protocol::Action,
+) -> Result<pr_protocol::Outcome> {
+    let mut stream = bridge(root)?;
+    stream.set_read_timeout(Some(Duration::from_secs(13)))?;
+    send(
+        &mut stream,
+        &pr_protocol::Job {
+            version: VERSION,
+            boot_id: boot_id.into(),
+            action,
+        },
+    )?;
+    let out: pr_protocol::Outcome = receive(&mut stream)?;
+    ensure!(out.boot_id == boot_id, "wrong guest generation");
+    Ok(out)
+}
+pub fn request(root: &Path, op: Op) -> Result<Reply> {
+    let mut stream = bridge(root)?;
     let mut nonce = [0; 8];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     let nonce = u64::from_ne_bytes(nonce);
@@ -112,17 +143,17 @@ pub fn request(root: &Path, op: Op) -> Result<Reply> {
     );
     Ok(reply)
 }
-pub fn verify(reply: &Reply, expected: &str) -> Result<()> {
+pub fn verify(reply: &Reply, expected: &str, profile: &str, reporting: bool) -> Result<()> {
     ensure!(
         reply.pid == 1
             && reply.image == expected
-            && reply.profile == PROFILE
+            && reply.profile == profile
             && reply.kernel == "6.12.123-pageroost"
             && !reply.boot_id.is_empty()
             && reply.available_kib > 0
             && reply.root_readonly
             && reply.work_writable
-            && reply.reporting
+            && reply.reporting == reporting
             && reply.memory_controller,
         "guest health or identity check failed: {reply:?}"
     );

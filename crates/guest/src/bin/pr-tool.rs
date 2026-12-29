@@ -1,0 +1,55 @@
+//! Offline fixture operations, executed as the unprivileged workload user.
+#[cfg(target_os = "linux")]
+fn main() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::{env, fs, io, process, thread, time::Duration};
+    let mut args = env::args().skip(1);
+    let op = args.next().unwrap();
+    let value = args.next().unwrap().parse::<u32>().unwrap();
+    let run = |program: &str, args: &[&str]| Err(process::Command::new(program).args(args).exec());
+    match op.as_str() {
+        "Edit" => {
+            let code = format!("unsigned calculate(unsigned x) {{ return x * 31u + {value}u; }}\n");
+            fs::write("next.c", code)?;
+            fs::rename("next.c", "calc.c")?;
+            fs::write("version", value.to_string())?;
+            println!("edited {value}");
+        }
+        "Build" => return run("/usr/bin/make", &["-s", "-j1", "-f", "/fixture/Makefile"]),
+        "Search" => return run("/usr/bin/grep", &["-Fc", "PR-MATCH", "/fixture/corpus"]),
+        "Test" => return run("./check", &[&value.to_string()]),
+        "Verify" => {
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+            if fs::read_to_string("version")? != value.to_string()
+                || fs::read_to_string("session")? != boot
+                || fs::File::create_new("/pr-readonly")
+                    .unwrap_err()
+                    .raw_os_error()
+                    != Some(libc::EROFS)
+            {
+                return Err(io::Error::other("state or read-only check failed"));
+            }
+            println!("verified {value} {}", boot.trim());
+        }
+        "Burst" | "Hold" => {
+            let mut data = vec![0u8; 768 * 1024 * 1024];
+            for byte in data.iter_mut().step_by(4096) {
+                *byte = 1;
+            }
+            if op == "Hold" {
+                thread::sleep(Duration::from_secs(5));
+            }
+            std::hint::black_box(&data);
+            println!("touched 768 MiB");
+        }
+        "Sleep" => thread::sleep(Duration::from_millis(value.min(10000).into())),
+        "Flood" => {
+            println!("{}", "x".repeat(100000));
+            eprintln!("{}", "y".repeat(100000));
+        }
+        _ => return Err(io::Error::other("unknown tool")),
+    }
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+fn main() {}

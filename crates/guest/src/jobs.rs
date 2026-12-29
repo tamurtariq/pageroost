@@ -1,0 +1,243 @@
+use pr_protocol::{Action, Job, Outcome, VERSION};
+use std::{
+    collections::VecDeque,
+    fs::{self, File},
+    io::{self, Read},
+    os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
+
+const GROUP: &str = "/sys/fs/cgroup/tools";
+const OUTPUT: usize = 4096;
+const CACHE: usize = 32;
+
+#[derive(Default)]
+struct State {
+    latest: u64,
+    active: Option<u64>,
+    cancel: bool,
+    last_epoch: u64,
+    waiting: Option<u64>,
+    history: VecDeque<(Action, Outcome)>,
+}
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+pub fn setup() -> io::Result<()> {
+    fs::create_dir("/work/project")?;
+    std::os::unix::fs::chown("/work/project", Some(1000), Some(1000))?;
+    fs::write(
+        "/work/project/session",
+        fs::read("/proc/sys/kernel/random/boot_id")?,
+    )?;
+    fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids")?;
+    fs::create_dir(GROUP)?;
+    fs::write(format!("{GROUP}/memory.max"), "1468006400")?;
+    fs::write(format!("{GROUP}/pids.max"), "32")?;
+    *STATE.lock().unwrap() = Some(State::default());
+    Ok(())
+}
+
+pub fn busy() -> bool {
+    STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.active.is_some())
+}
+
+fn reply(state: &State, boot: &str, id: u64, result: &str) -> Outcome {
+    Outcome {
+        boot_id: boot.to_owned(),
+        id,
+        state: result.to_owned(),
+        active: state.active,
+        waiting: state.waiting,
+        latest: state.latest,
+        ..Outcome::default()
+    }
+}
+
+pub fn dispatch(job: Job, boot: &str) -> Outcome {
+    let mut guard = STATE.lock().unwrap();
+    let Some(s) = guard.as_mut() else {
+        return Outcome {
+            state: "unsupported".into(),
+            ..Default::default()
+        };
+    };
+    if job.version != VERSION || job.boot_id != boot {
+        return reply(s, boot, 0, "stale");
+    }
+    match job.action {
+        Action::Status => reply(s, boot, 0, "ok"),
+        Action::WaitBegin { epoch } => {
+            if s.active.is_some() || epoch <= s.last_epoch {
+                return reply(s, boot, 0, "rejected");
+            }
+            s.waiting = Some(epoch);
+            s.last_epoch = epoch;
+            reply(s, boot, 0, "ok")
+        }
+        Action::WaitEnd { epoch } => {
+            if s.waiting != Some(epoch) {
+                return reply(s, boot, 0, "stale");
+            }
+            s.waiting = None;
+            reply(s, boot, 0, "ok")
+        }
+        Action::Cancel { id } => {
+            if s.active != Some(id) {
+                return reply(s, boot, id, "not_running");
+            }
+            s.cancel = true;
+            reply(s, boot, id, "ok")
+        }
+        Action::Exec {
+            id,
+            tool,
+            value,
+            timeout_ms,
+        } => {
+            if let Some((key, out)) = s.history.iter().find(|(_, out)| out.id == id) {
+                return if *key == job.action {
+                    out.clone()
+                } else {
+                    reply(s, boot, id, "conflict")
+                };
+            }
+            if s.active.is_some() {
+                return reply(s, boot, id, "busy");
+            }
+            if id <= s.latest || !(1..=10000).contains(&timeout_ms) {
+                return reply(s, boot, id, "rejected");
+            }
+            s.active = Some(id);
+            s.latest = id;
+            s.waiting = None;
+            s.cancel = false;
+            drop(guard);
+            let start = Instant::now();
+            let result = execute(tool, value, Duration::from_millis(timeout_ms.into()), start);
+            let mut guard = STATE.lock().unwrap();
+            let s = guard.as_mut().unwrap();
+            s.active = None;
+            let mut out = reply(s, boot, id, "error");
+            match result {
+                Ok(done) => {
+                    out.state = done.state;
+                    out.stdout = done.stdout;
+                    out.stderr = done.stderr;
+                    out.signal = done.signal;
+                    out.exit = done.exit;
+                    out.truncated = done.truncated;
+                }
+                Err(e) => out.stderr = e.to_string(),
+            }
+            out.elapsed_us = start.elapsed().as_micros() as u64;
+            if s.history.len() == CACHE {
+                s.history.pop_front();
+            }
+            s.history.push_back((job.action, out.clone()));
+            out
+        }
+    }
+}
+
+fn drain(mut pipe: impl Read) -> io::Result<(String, bool)> {
+    let mut buf = [0; 8192];
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    loop {
+        let n = pipe.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let take = n.min(OUTPUT - kept.len());
+        kept.extend_from_slice(&buf[..take]);
+        truncated |= take < n;
+    }
+    Ok((String::from_utf8_lossy(&kept).into_owned(), truncated))
+}
+
+fn execute(
+    tool: pr_protocol::Tool,
+    value: u32,
+    budget: Duration,
+    start: Instant,
+) -> io::Result<Outcome> {
+    let group = File::options()
+        .write(true)
+        .open(format!("{GROUP}/cgroup.procs"))?;
+    let mut cmd = Command::new("/sbin/pr-tool");
+    cmd.current_dir("/work/project")
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("LC_ALL", "C")
+        .env("TMPDIR", "/work/project")
+        .args([format!("{tool:?}"), value.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: only direct syscalls before exec. The child moves itself into
+    // the bounded group before dropping credentials. All control FDs are CLOEXEC.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::write(group.as_raw_fd(), c"0".as_ptr().cast(), 1) != 1
+                || libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(1000) != 0
+                || libc::setuid(1000) != 0
+                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = thread::spawn(move || drain(stdout));
+    let err = thread::spawn(move || drain(stderr));
+    let mut state = "exited";
+    while child.try_wait()?.is_none() {
+        if STATE.lock().unwrap().as_ref().unwrap().cancel {
+            state = "cancelled";
+            break;
+        }
+        if start.elapsed() >= budget {
+            state = "timeout";
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Kill any descendants left behind, even after a normal direct-child exit.
+    fs::write(format!("{GROUP}/cgroup.kill"), "1")?;
+    let status = child.wait()?;
+    let (stdout, a) = out.join().unwrap()?;
+    let (stderr, b) = err.join().unwrap()?;
+    for _ in 0..100 {
+        // SAFETY: the direct child has been waited for. PID 1 now owns all orphans.
+        let reaped = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if reaped < 0
+            && fs::read_to_string(format!("{GROUP}/cgroup.events"))?.contains("populated 0")
+        {
+            return Ok(Outcome {
+                state: state.into(),
+                exit: status.code(),
+                signal: status.signal(),
+                stdout,
+                stderr,
+                truncated: a || b,
+                ..Default::default()
+            });
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Err(io::Error::other("tool group did not drain"))
+}

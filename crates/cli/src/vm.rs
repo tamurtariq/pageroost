@@ -1,7 +1,7 @@
-use crate::transport::{configure, ready, request, verify};
+use crate::transport::{Mode, configure, job, ready, request, verify};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use pr_protocol::{Op, PROFILE, Reply};
+use pr_protocol::{Action as Work, CODING, Op, PROFILE, Reply, Tool};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,13 +16,36 @@ use std::{
     time::{Duration, Instant},
 };
 
-// One exclusive session. Only this foreground owner can clean up the jail.
-const BASE: &str = "/srv/pageroost-m1";
-const ROOT: &str = "/srv/pageroost-m1/firecracker/m1/root";
+#[derive(Clone, Copy)]
+struct Slot {
+    base: &'static str,
+    root: &'static str,
+    uid: u32,
+    cid: u32,
+    name: &'static str,
+}
+const FIRST: Slot = Slot {
+    base: "/srv/pageroost-m1",
+    root: "/srv/pageroost-m1/firecracker/m1/root",
+    uid: 61123,
+    cid: 52,
+    name: "m1",
+};
+fn slot(id: &str) -> Result<Slot> {
+    match id {
+        "m1" => Ok(FIRST),
+        "m2" => Ok(Slot {
+            base: "/srv/pageroost-m2",
+            root: "/srv/pageroost-m2/firecracker/m2/root",
+            uid: 61124,
+            cid: 53,
+            name: "m2",
+        }),
+        _ => bail!("unknown slot {id}"),
+    }
+}
 const FC: &str = "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a";
 const JAILER: &str = "774afbfb220a3eceadaf33175076ae7cfcfb00ddef9d862091b0f56ab1eb51d6";
-const CID: u32 = 52;
-const UID: u32 = 61123;
 static STOP: AtomicBool = AtomicBool::new(false);
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
@@ -31,7 +54,7 @@ extern "C" fn stop(_: i32) {
 #[derive(Parser)]
 #[command(
     version,
-    about = "PageRoost single guest supervisor (Linux, trusted M1 images only)"
+    about = "PageRoost guest supervisor (Linux, trusted images only)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,10 +64,41 @@ struct Cli {
 enum Action {
     /// Start the VM and supervise it in the foreground until destroy or Ctrl-C.
     Create {
+        #[arg(long, default_value = "m1")]
+        id: String,
+        #[arg(long, value_enum, default_value = "reporting")]
+        mode: Mode,
         #[arg(long,default_value=PROFILE)]
         profile: String,
         #[arg(long)]
         cache: PathBuf,
+    },
+    /// Run a fixed offline workload inside a live guest.
+    Exec {
+        id: String,
+        #[arg(long)]
+        tool: String,
+        #[arg(long, default_value_t = 0)]
+        value: u32,
+        #[arg(long)]
+        request_id: Option<u64>,
+        #[arg(long, default_value_t = 10000)]
+        timeout_ms: u32,
+    },
+    Cancel {
+        id: String,
+        request_id: u64,
+    },
+    WaitBegin {
+        id: String,
+        epoch: u64,
+    },
+    WaitEnd {
+        id: String,
+        epoch: u64,
+    },
+    Status {
+        id: String,
     },
     /// Query the running guest through vsock.
     Inspect {
@@ -89,34 +143,41 @@ fn copy_file(src: &Path, dst: &Path, mode: u32) -> Result<()> {
         .open(src)
         .with_context(|| format!("open {}", src.display()))?;
     let metadata = input.metadata()?;
+    let limit = if dst.ends_with("rootfs.ext4") {
+        400 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
     ensure!(
-        metadata.is_file() && metadata.len() <= 64 * 1024 * 1024,
+        metadata.is_file() && metadata.len() <= limit,
         "invalid input {}",
         src.display()
     );
     let mut output = File::create_new(dst)?;
-    io::copy(&mut input.take(64 * 1024 * 1024), &mut output)?;
+    io::copy(&mut input.take(limit), &mut output)?;
     output.set_permissions(Permissions::from_mode(mode))?;
     Ok(())
 }
 
 struct Jail {
+    slot: Slot,
     child: Option<Child>,
     owned: bool,
 }
 impl Jail {
-    fn reserve() -> Result<Self> {
-        DirBuilder::new().mode(0o700).create(BASE).context(
-            "session m1 already exists or jail parent unavailable; inspect before retrying",
+    fn reserve(slot: Slot) -> Result<Self> {
+        DirBuilder::new().mode(0o700).create(slot.base).context(
+            "session already exists or jail parent unavailable; inspect before retrying",
         )?;
         Ok(Self {
+            slot,
             child: None,
             owned: true,
         })
     }
     fn prepare(&self, cache: &Path) -> Result<String> {
-        let base = Path::new(BASE);
-        let root = Path::new(ROOT);
+        let base = Path::new(self.slot.base);
+        let root = Path::new(self.slot.root);
         let image = cache.join("image");
         fs::create_dir_all(root)?;
         fs::create_dir(base.join("bin"))?;
@@ -139,7 +200,7 @@ impl Jail {
             pin(&dst, expected)?;
         }
         let work = root.join("work.ext4");
-        chown(&work, Some(UID), Some(UID))?;
+        chown(&work, Some(self.slot.uid), Some(self.slot.uid))?;
         fs::set_permissions(&work, Permissions::from_mode(0o600))?;
         let identity = fs::read_to_string(root.join("image-id"))?.trim().to_owned();
         ensure!(
@@ -149,20 +210,20 @@ impl Jail {
         Ok(identity)
     }
     fn start(&mut self) -> Result<()> {
-        let base = Path::new(BASE);
+        let base = Path::new(self.slot.base);
         let log = File::create_new(base.join("console.log"))?;
         let mut cmd = Command::new(base.join("bin/jailer"));
         cmd.env_clear()
             .current_dir(base)
-            .args(["--id", "m1", "--exec-file"])
+            .args(["--id", self.slot.name, "--exec-file"])
             .arg(base.join("bin/firecracker"))
             .args([
                 "--uid",
-                &UID.to_string(),
+                &self.slot.uid.to_string(),
                 "--gid",
-                &UID.to_string(),
+                &self.slot.uid.to_string(),
                 "--chroot-base-dir",
-                BASE,
+                self.slot.base,
                 "--",
                 "--api-sock",
                 "/api.sock",
@@ -211,7 +272,7 @@ impl Jail {
             child.wait()?;
         }
         if self.owned {
-            fs::remove_dir_all(BASE).context("remove owned session")?;
+            fs::remove_dir_all(self.slot.base).context("remove owned session")?;
             self.owned = false;
         }
         Ok(())
@@ -223,8 +284,16 @@ impl Drop for Jail {
     }
 }
 
-fn boot(jail: &mut Jail, cache: &Path, interactive: bool, timeout: Duration) -> Result<String> {
-    let root = Path::new(ROOT);
+fn boot(
+    jail: &mut Jail,
+    cache: &Path,
+    interactive: bool,
+    timeout: Duration,
+    profile: &str,
+    mode: Mode,
+) -> Result<String> {
+    let slot = jail.slot;
+    let root = Path::new(slot.root);
     let expected = jail.prepare(cache)?;
     let start = Instant::now();
     jail.start()?;
@@ -240,7 +309,7 @@ fn boot(jail: &mut Jail, cache: &Path, interactive: bool, timeout: Duration) -> 
     }
     let api_ms = start.elapsed().as_secs_f64() * 1000.;
     ensure!(Instant::now() < deadline, "guest boot timeout");
-    configure(root, CID)?;
+    configure(root, slot.cid, mode)?;
     let hello = loop {
         jail.check()?;
         match request(root, Op::Hello) {
@@ -251,25 +320,29 @@ fn boot(jail: &mut Jail, cache: &Path, interactive: bool, timeout: Duration) -> 
     };
     let ready_ms = start.elapsed().as_secs_f64() * 1000.;
     ensure!(Instant::now() <= deadline, "guest boot timeout");
-    verify(&hello, &expected)?;
+    verify(&hello, &expected, profile, mode == Mode::Reporting)?;
     let health = request(root, Op::Probe)?;
-    verify(&health, &expected)?;
+    verify(&health, &expected, profile, mode == Mode::Reporting)?;
+    fs::write(
+        Path::new(slot.base).join("identity"),
+        serde_json::to_vec(&health)?,
+    )?;
     ensure!(
         hello.boot_id == health.boot_id,
         "guest changed during handshake"
     );
     let pid = jail.child.as_ref().unwrap().id();
     ensure!(
-        fs::metadata(format!("/proc/{pid}"))?.uid() == UID,
+        fs::metadata(format!("/proc/{pid}"))?.uid() == slot.uid,
         "VMM privilege drop failed"
     );
     println!(
         "{}",
-        json!({"id":"m1","cid":CID,"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":UID,"guest":health})
+        json!({"id":slot.name,"cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
     if interactive {
-        while !Path::new(BASE).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
+        while !Path::new(slot.base).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
             jail.check()?;
             thread::sleep(Duration::from_millis(25));
         }
@@ -279,11 +352,18 @@ fn boot(jail: &mut Jail, cache: &Path, interactive: bool, timeout: Duration) -> 
     jail.wait()?;
     Ok(hello.boot_id)
 }
-fn session(cache: &Path, interactive: bool, timeout: Duration) -> Result<String> {
-    let mut jail = Jail::reserve()?;
-    let result = boot(&mut jail, cache, interactive, timeout);
+fn session(
+    cache: &Path,
+    interactive: bool,
+    timeout: Duration,
+    slot: Slot,
+    profile: &str,
+    mode: Mode,
+) -> Result<String> {
+    let mut jail = Jail::reserve(slot)?;
+    let result = boot(&mut jail, cache, interactive, timeout, profile, mode);
     if result.is_err()
-        && let Ok(log) = fs::read_to_string(Path::new(BASE).join("console.log"))
+        && let Ok(log) = fs::read_to_string(Path::new(slot.base).join("console.log"))
     {
         eprintln!(
             "{}",
@@ -301,11 +381,50 @@ fn session(cache: &Path, interactive: bool, timeout: Duration) -> Result<String>
     result
 }
 fn inspect(id: &str) -> Result<Reply> {
-    ensure!(id == "m1", "unknown session");
-    let root = Path::new(ROOT);
+    let slot = slot(id)?;
+    let root = Path::new(slot.root);
+    let previous: Reply =
+        serde_json::from_slice(&fs::read(Path::new(slot.base).join("identity"))?)?;
     let reply = request(root, Op::Probe)?;
-    verify(&reply, fs::read_to_string(root.join("image-id"))?.trim())?;
+    verify(
+        &reply,
+        &previous.image,
+        &previous.profile,
+        previous.reporting,
+    )?;
+    ensure!(reply.boot_id == previous.boot_id, "stale guest");
     Ok(reply)
+}
+fn command(id: &str, action: Work) -> Result<()> {
+    let root = Path::new(slot(id)?.root);
+    let generation = inspect(id)?.boot_id;
+    let action = match action {
+        Work::Exec {
+            id: 0,
+            tool,
+            value,
+            timeout_ms,
+        } => {
+            let status = job(root, &generation, Work::Status)?;
+            Work::Exec {
+                id: status
+                    .latest
+                    .checked_add(1)
+                    .context("request ID exhausted")?,
+                tool,
+                value,
+                timeout_ms,
+            }
+        }
+        other => other,
+    };
+    let result = job(root, &generation, action)?;
+    println!("{}", serde_json::to_string(&result)?);
+    ensure!(
+        result.state == "ok" || (result.state == "exited" && result.exit == Some(0)),
+        "guest command failed"
+    );
+    Ok(())
 }
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -317,22 +436,62 @@ pub fn run() -> Result<()> {
         );
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        let uid = match &cli.action {
+            Action::Create { id, .. } => slot(id)?.uid,
+            _ => FIRST.uid,
+        };
         ensure!(
-            libc::getpwuid(UID).is_null() && libc::getgrgid(UID).is_null(),
+            libc::getpwuid(uid).is_null() && libc::getgrgid(uid).is_null(),
             "reserved M1 UID/GID already allocated"
         );
     }
     match cli.action {
-        Action::Create { cache, profile } => {
-            ensure!(profile == PROFILE, "only {PROFILE} is supported");
-            session(&cache, true, Duration::from_secs(15))?;
+        Action::Exec {
+            id,
+            tool,
+            value,
+            request_id,
+            timeout_ms,
+        } => {
+            let tool: Tool = serde_json::from_value(json!(tool))?;
+            ensure!(request_id != Some(0), "request IDs start at 1");
+            command(
+                &id,
+                Work::Exec {
+                    id: request_id.unwrap_or(0),
+                    tool,
+                    value,
+                    timeout_ms,
+                },
+            )?;
+        }
+        Action::Cancel { id, request_id } => command(&id, Work::Cancel { id: request_id })?,
+        Action::WaitBegin { id, epoch } => command(&id, Work::WaitBegin { epoch })?,
+        Action::WaitEnd { id, epoch } => command(&id, Work::WaitEnd { epoch })?,
+        Action::Status { id } => command(&id, Work::Status)?,
+        Action::Create {
+            cache,
+            profile,
+            id,
+            mode,
+        } => {
+            ensure!(profile == PROFILE || profile == CODING, "unknown profile");
+            session(
+                &cache,
+                true,
+                Duration::from_secs(15),
+                slot(&id)?,
+                &profile,
+                mode,
+            )?;
         }
         Action::Inspect { id } => println!("{}", serde_json::to_string_pretty(&inspect(&id)?)?),
         Action::Destroy { id } => {
             inspect(&id)?;
-            File::create_new(Path::new(BASE).join("stopping"))?;
+            let slot = slot(&id)?;
+            File::create_new(Path::new(slot.base).join("stopping"))?;
             let start = Instant::now();
-            while Path::new(BASE).exists() {
+            while Path::new(slot.base).exists() {
                 ensure!(
                     start.elapsed() < Duration::from_secs(7),
                     "supervisor did not finish shutdown"
@@ -345,11 +504,19 @@ pub fn run() -> Result<()> {
             cycles,
             boot_timeout_ms,
         } => {
+            let slot = FIRST;
             let mut seen = std::collections::HashSet::new();
             for _ in 0..cycles {
-                let boot_id = session(&cache, false, Duration::from_millis(boot_timeout_ms))?;
+                let boot_id = session(
+                    &cache,
+                    false,
+                    Duration::from_millis(boot_timeout_ms),
+                    slot,
+                    PROFILE,
+                    Mode::Reporting,
+                )?;
                 ensure!(seen.insert(boot_id), "duplicate guest boot ID");
-                ensure!(!Path::new(BASE).exists(), "residual M1 jail");
+                ensure!(!Path::new(slot.base).exists(), "residual M1 jail");
             }
             eprintln!("Passed {cycles} boot/probe/shutdown cycle(s)");
         }
