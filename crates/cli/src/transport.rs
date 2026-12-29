@@ -17,12 +17,14 @@ fn socket(path: &Path) -> Result<UnixStream> {
 }
 fn exchange(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Result<Vec<u8>> {
     let mut s = socket(&root.join("api.sock"))?;
+    let mut frame = Vec::with_capacity(data.len() + 128);
     write!(
-        s,
+        frame,
         "{method} {route} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         data.len()
     )?;
-    s.write_all(data)?;
+    frame.extend_from_slice(data);
+    s.write_all(&frame)?;
     let mut response = Vec::new();
     let mut chunk = [0; 2048];
     while !response.windows(4).any(|p| p == b"\r\n\r\n") {
@@ -151,17 +153,35 @@ pub fn job(
     boot_id: &str,
     action: pr_protocol::Action,
 ) -> Result<pr_protocol::Outcome> {
-    let mut stream = bridge(root)?;
+    // A reset before CONNECT is acknowledged cannot have delivered a job.
+    let mut stream = match bridge(root) {
+        Err(e)
+            if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                )
+            }) =>
+        {
+            bridge(root)
+        }
+        other => other,
+    }
+    .context("connect before sending job")?;
     stream.set_read_timeout(Some(Duration::from_secs(13)))?;
+    let mut frame = Vec::new();
     send(
-        &mut stream,
+        &mut frame,
         &pr_protocol::Job {
             version: VERSION,
             boot_id: boot_id.into(),
             action,
         },
     )?;
-    let out: pr_protocol::Outcome = receive(&mut stream)?;
+    stream.write_all(&frame).context("sending guest request")?;
+    let out: pr_protocol::Outcome = receive(&mut stream).context("receiving guest result")?;
     ensure!(out.boot_id == boot_id, "wrong guest generation");
     Ok(out)
 }

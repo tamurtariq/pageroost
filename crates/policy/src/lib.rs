@@ -15,6 +15,7 @@ pub fn target(ram: u64, available: u64) -> u64 {
 pub enum Mode {
     Observe,
     Declared,
+    Adaptive,
     Timer,
     Shadow,
 }
@@ -41,7 +42,7 @@ pub struct Policy {
     epoch: u64,
     until: Option<u64>,
     quiet: Option<u64>,
-    samples: [Option<(u64, u64)>; 2],
+    samples: [Option<(u64, u64, u64)>; 2],
     attempted: bool,
     flight: Option<Inflation>,
 }
@@ -88,21 +89,24 @@ impl Policy {
     pub fn exit(&mut self, now: u64) {
         self.reset(Some(now));
     }
-    pub fn probe(&mut self, now: u64, available: Option<u64>, busy: bool) {
+    pub fn probe(&mut self, now: u64, available: Option<u64>, file_mib: u64, busy: bool) {
         if busy || available.is_none_or(|m| m < 192) {
             self.samples = [None; 2];
             if self.quiet.is_some() {
                 self.quiet = Some(now)
             }
         } else {
-            if self.samples[1].is_some_and(|(t, _)| now.saturating_sub(t) > 2000) {
+            if self.samples[1].is_some_and(|(t, _, _)| now.saturating_sub(t) > 2000) {
                 self.samples = [None; 2];
                 if self.quiet.is_some() {
                     self.quiet = Some(now)
                 }
             }
-            if self.samples[1].is_none_or(|(t, _)| now > t) {
-                self.samples = [self.samples[1], available.map(|m| (now, m))];
+            if self.samples[1].is_none_or(|(t, _, _)| now > t) {
+                self.samples = [
+                    self.samples[1],
+                    available.map(|m| (now, m, m.saturating_sub(file_mib))),
+                ];
             }
         }
     }
@@ -130,7 +134,7 @@ impl Policy {
         let Some(since) = self.quiet else {
             return Hold("no_exit");
         };
-        let [Some((_, a)), Some((last, b))] = self.samples else {
+        let [Some((_, a, loose_a)), Some((last, b, loose_b))] = self.samples else {
             return self.abort("missing_or_busy");
         };
         if now.saturating_sub(last) > 2000 {
@@ -174,6 +178,12 @@ impl Policy {
         let amount = target(self.ram, a.min(b));
         if amount == 0 {
             return Hold("reserve");
+        }
+        // Native reporting can already return free pages. Avoid a wake penalty
+        // unless both samples suggest the balloon would also displace file cache.
+        // Available minus file pages is a heuristic, not an observed saving.
+        if self.mode == Mode::Adaptive && loose_a.max(loose_b) >= amount {
+            return Hold("free_headroom");
         }
         if self.mode == Mode::Shadow {
             return WouldInflate(amount);

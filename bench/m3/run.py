@@ -12,11 +12,11 @@ import time
 import tomllib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m2"))
-import run as m2
-from run import CLOCK, MIB, check, emit, wait_until, digest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from m2 import run as m2
+from m2.run import CLOCK, MIB, check, emit, wait_until, digest
 
-POLICIES = {"A": "observe", "B": "observe", "C": "declared", "D": "timer", "S": "shadow"}
+POLICIES = {"A": "observe", "B": "observe", "C": "declared", "D": "timer", "S": "shadow", "E": "adaptive"}
 
 
 class Managed(m2.VM):
@@ -40,7 +40,12 @@ class Managed(m2.VM):
 
     def health(self):
         nonce = CLOCK()
-        r = m2.wire(self.vsock, dict(version=1, op="probe", nonce=nonce))
+        try:
+            r = m2.wire(self.vsock, dict(version=1, op="probe", nonce=nonce))
+        except ConnectionResetError:
+            print(self.slot,"observer reconnecting for a fresh probe",flush=True)
+            nonce = CLOCK()
+            r = m2.wire(self.vsock, dict(version=1, op="probe", nonce=nonce))
         check(r["boot_id"] == self.boot and r["nonce"] == nonce and
               r["reporting"] == (self.arm != "A"), "inconsistent probe")
         a = r["activity"]
@@ -60,11 +65,13 @@ def guest(args, parent, index, arm, out):
         vm.base = Path(f"/srv/pageroost-{slot}")
         check(vm.info["policy"].lower() == POLICIES[arm], vm.info)
         vm.health()
-        try:
-            yield vm
-        finally:
-            if (vm.base/"policy.jsonl").exists():
-                shutil.copyfile(vm.base/"policy.jsonl", out/f"{slot}-policy.jsonl")
+        # Keep the descriptor open even if the supervisor quarantines and unlinks its jail.
+        with (vm.base/"policy.jsonl").open("rb") as log:
+            try:
+                yield vm
+            finally:
+                with (out/f"{slot}-policy.jsonl").open("xb") as dest:
+                    shutil.copyfileobj(log,dest)
 
 
 def plan(trace, index, n, seed):

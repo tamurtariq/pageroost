@@ -1,6 +1,22 @@
 use super::{Decision::*, *};
 
 #[test]
+fn adaptive_needs_consistent_cache_pressure() {
+    for (first, second, expected) in [
+        (285, 285, Decision::Hold("free_headroom")),
+        (285, 1344, Decision::Hold("free_headroom")),
+        (1344, 285, Decision::Hold("free_headroom")),
+        (1344, 1344, Decision::Inflate(1024)),
+    ] {
+        let mut p = Policy::new(Mode::Adaptive, 2048);
+        p.begin(0, 1);
+        p.probe(1000, Some(1960), first, false);
+        p.probe(2000, Some(1960), second, false);
+        assert_eq!(p.tick(3000, 0, 0), expected);
+    }
+}
+
+#[test]
 fn bounded_quantized_targets() {
     for (ram, avail, expected) in [
         (2048, 1100, 704),
@@ -20,8 +36,8 @@ fn ready(mode: Mode) -> Policy {
     let mut p = Policy::new(mode, 2048);
     p.exit(0);
     p.begin(0, 4);
-    p.probe(1000, Some(1100), false);
-    p.probe(2000, Some(1900), false);
+    p.probe(1000, Some(1100), 0, false);
+    p.probe(2000, Some(1900), 0, false);
     p
 }
 
@@ -60,13 +76,13 @@ fn timer_ignores_waits_observer_never_writes_shadow_only_logs() {
 fn stale_probes_worker_veto_pressure_and_expiry() {
     for (avail, busy) in [(None, false), (Some(191), false), (Some(1100), true)] {
         let mut p = ready(Mode::Declared);
-        p.probe(2500, avail, busy);
+        p.probe(2500, avail, 0, busy);
         assert_eq!(p.tick(3000, 0, 0), Hold("missing_or_busy"));
-        p.probe(3000, Some(1800), false);
-        p.probe(4000, Some(1800), false);
+        p.probe(3000, Some(1800), 0, false);
+        p.probe(4000, Some(1800), 0, false);
         assert_eq!(p.tick(4500, 0, 0), Hold("cooling"));
         assert_eq!(p.tick(5500, 0, 0), Inflate(1024));
-        p.probe(5600, avail, busy);
+        p.probe(5600, avail, 0, busy);
         assert_eq!(p.tick(5600, 1024, 100), Restore("missing_or_busy"));
     }
     let mut p = ready(Mode::Declared);
@@ -89,12 +105,12 @@ fn unsolicited_deflation_stall_deadline_and_arrival_mid_patch() {
     }
     let mut p = ready(Mode::Declared);
     p.tick(3000, 0, 0);
-    p.probe(4000, Some(990), false);
+    p.probe(4000, Some(990), 0, false);
     assert_eq!(p.tick(5000, 704, 0), Restore("stall"));
     let mut p = ready(Mode::Declared);
     p.tick(3000, 0, 0);
     for i in 1..=5 {
-        p.probe(3000 + i * 1000, Some(990), false);
+        p.probe(3000 + i * 1000, Some(990), 0, false);
         assert_eq!(p.tick(3000 + i * 1000, 704, i * 10), Hold("inflating"));
     }
     assert_eq!(p.tick(8001, 704, 70), Restore("timeout"));

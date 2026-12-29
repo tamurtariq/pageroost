@@ -70,8 +70,8 @@ fn simulate(lost: bool) {
     };
     let now = ms();
     actor.policy.begin(now - 3100, 1);
-    actor.policy.probe(now - 1000, Some(1800), false);
-    actor.policy.probe(now, Some(1800), false);
+    actor.policy.probe(now - 1000, Some(1800), 0, false);
+    actor.policy.probe(now, Some(1800), 0, false);
     let (signal, queued) = mpsc::channel();
     let client = dir.clone();
     let peer = thread::spawn(move || {

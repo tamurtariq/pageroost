@@ -19,12 +19,24 @@ use std::{
     time::Duration,
 };
 
+fn disconnected(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::BrokenPipe
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Control {
     Off,
     Observe,
     Shadow,
     Declared,
+    Adaptive,
     Timer,
 }
 fn ns() -> u64 {
@@ -85,6 +97,7 @@ impl<'a> Actor<'a> {
         let mode = match control {
             Control::Off => bail!("controller disabled"),
             Control::Declared => Mode::Declared,
+            Control::Adaptive => Mode::Adaptive,
             Control::Timer => Mode::Timer,
             Control::Observe => Mode::Observe,
             Control::Shadow => Mode::Shadow,
@@ -120,13 +133,27 @@ impl<'a> Actor<'a> {
     }
     fn refresh(&mut self) -> Result<()> {
         if self.device {
-            self.last = stats(self.root)?;
+            self.last = match stats(self.root) {
+                Err(e) if disconnected(&e) => {
+                    self.record(json!({"event":"retry","source":"stats","error":e.to_string()}))?;
+                    stats(self.root)
+                }
+                other => other,
+            }
+            .context("reading balloon statistics")?;
         }
         Ok(())
     }
     fn zero(&mut self, why: &str) -> Result<()> {
         let start = ns();
-        patch(self.root, 0)?;
+        if let Err(e) = patch(self.root, 0) {
+            if !disconnected(&e) {
+                return Err(e).context("zero target");
+            }
+            self.record(json!({"event":"retry","source":"zero","error":e.to_string()}))?;
+            // Zero is an absolute, idempotent safety request. No positive retry.
+            patch(self.root, 0).context("retrying zero target")?;
+        }
         self.expected = 0;
         loop {
             self.refresh()?;
@@ -145,7 +172,21 @@ impl<'a> Actor<'a> {
         self.next_tick = start + TICK;
         if start >= self.next_probe {
             self.next_probe = start + PROBE;
-            let r = transport::request(self.root, Op::Probe)?;
+            let r = match transport::request(self.root, Op::Probe) {
+                Err(e) if disconnected(&e) => {
+                    self.record(json!({"event":"retry","source":"probe","error":e.to_string()}))?;
+                    self.policy.probe(ms(), None, 0, true);
+                    if let Decision::Restore(reason) =
+                        self.policy
+                            .tick(ms(), self.last.target_mib, self.last.actual_mib)
+                    {
+                        self.zero(reason)?;
+                    }
+                    transport::request(self.root, Op::Probe)
+                }
+                other => other,
+            }
+            .context("guest heartbeat")?;
             transport::verify(
                 &r,
                 &self.hello.image,
@@ -159,6 +200,7 @@ impl<'a> Actor<'a> {
             self.policy.probe(
                 ms(),
                 (ms() - start <= 2000).then_some(self.available),
+                activity.file_kib / 1024,
                 activity.busy || activity.worker.is_some(),
             );
             self.record(json!({"event":"probe","activity":activity,"available":self.available}))?;
@@ -174,7 +216,7 @@ impl<'a> Actor<'a> {
         match decision {
             Decision::Inflate(amount) => {
                 self.expected = amount;
-                patch(self.root, amount)?;
+                patch(self.root, amount).context("setting positive target")?;
                 self.record(json!({"event":"inflate","amount":amount}))?;
             }
             Decision::Restore(reason) => self.zero(reason)?,
@@ -204,7 +246,8 @@ impl<'a> Actor<'a> {
             );
         }
         let dispatch = ns();
-        let result = job(self.root, &self.hello.boot_id, msg.action.clone())?;
+        let result = job(self.root, &self.hello.boot_id, msg.action.clone())
+            .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
         let now = ms();
         match msg.action {
             Action::WaitBegin { epoch } if result.state == "ok" => self.policy.begin(now, epoch),
@@ -260,7 +303,12 @@ impl<'a> Actor<'a> {
         Ok(())
     }
     pub fn stop(&mut self) -> Result<()> {
-        if self.expected > 0 && matches!(self.control, Control::Declared | Control::Timer) {
+        if self.expected > 0
+            && matches!(
+                self.control,
+                Control::Declared | Control::Timer | Control::Adaptive
+            )
+        {
             self.zero("stop")?;
         }
         Ok(())
