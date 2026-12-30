@@ -102,6 +102,7 @@ case ${1:-help} in
         echo '  ./pageroost init             Prepare the guest as a normal user'
         echo '  ./pageroost init --runtime python    Choose c, cpp, python, shell or benchmark'
         echo '  ./pageroost create app --runtime python --workspace ./my-project'
+        echo '  ./pageroost serve --workspace-root ./projects    Run the local agent API'
         echo '  ./pageroost doctor           Check KVM, systemd and the image'
         echo '  ./pageroost create dev-01    Start a named background session'
         echo '  ./pageroost create app --workspace ./examples/vector'
@@ -132,7 +133,7 @@ for arg in "$@"; do
     case "$arg" in --help|-h|--version|-V) exec "$bin" "$@";; esac
 done
 case "$1" in
-    doctor|create)
+    doctor|create|serve)
         explicit=false
         profile=false
         for arg in "$@"; do

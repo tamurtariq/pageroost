@@ -8,6 +8,8 @@ The long-term goal is a lightweight Linux guest for developers, AI agents and or
 
 **M20 source build** · [Choose C, C++, Python, shell or the separate benchmark guest](docs/m20.md). Prepare a profile with `./pageroost init --runtime python`, then use `./pageroost create app --runtime python --workspace ./examples/python`. The v0.1.1 downloads below retain their original C profile.
 
+**M21 source build** · [Run the local agent API](docs/m21.md). Start `./pageroost serve --workspace-root ./examples` after preparing the Python profile from this checkout. In a second terminal run `python3 examples/agent/client.py`. Agents can renew leases, cancel work and reconnect to a running guest after a server crash.
+
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.

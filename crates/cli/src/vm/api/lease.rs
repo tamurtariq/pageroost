@@ -1,0 +1,183 @@
+//! The VM supervisor owns expiry. The API may disconnect or restart at any time.
+use super::super::{Slot, Work, job};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, TryLockError},
+    io::{self, Write},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub(super) fn now() -> Result<u64> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: t is writable. CLOCK_BOOTTIME includes host suspend time.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000)
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Config {
+    pub uid: u32,
+    pub runtime: String,
+    pub ttl_s: u32,
+    pub source_hash: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lease {
+    pub config: Config,
+    pub name: String,
+    pub generation: String,
+    pub until: u64,
+}
+
+impl Lease {
+    pub fn read(base: &Path) -> Result<Self> {
+        Ok(serde_json::from_slice(&fs::read(base.join("agent.json"))?)?)
+    }
+
+    pub fn renew(&mut self, base: &Path, time: u64) -> Result<()> {
+        ensure!(self.until > time, "expired");
+        self.until = time + u64::from(self.config.ttl_s) * 1000;
+        let tmp = base.join("agent.new");
+        let mut file = File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()?;
+        fs::rename(tmp, base.join("agent.json"))?;
+        File::open(base)?.sync_all()?;
+        Ok(())
+    }
+}
+
+// Pin all writes and locks to the same directory, including during slot reuse.
+pub(super) struct Gate {
+    dir: File,
+    _guard: File,
+    pub base: PathBuf,
+    pub lease: Lease,
+}
+
+impl Gate {
+    pub fn open(slot: Slot) -> Result<Self> {
+        let dir = File::open(slot.base)?;
+        let base = Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string());
+        let guard = File::open(base.join("agent.lock"))?;
+        guard.lock()?;
+        let lease = Lease::read(&base)?;
+        ensure!(
+            fs::read_to_string(base.join("name"))? == lease.name,
+            "session changed"
+        );
+        Ok(Self {
+            dir,
+            _guard: guard,
+            base,
+            lease,
+        })
+    }
+
+    pub fn admit(&self, generation: &str) -> Result<u64> {
+        ensure!(self.lease.generation == generation, "stale_generation");
+        let time = now()?;
+        ensure!(time < self.lease.until, "expired");
+        ensure!(!self.base.join("stopping").try_exists()?, "stopping");
+        Ok(time)
+    }
+
+    pub fn flight(&self) -> Result<File> {
+        let f = File::open(self.base.join("agent.flight"))?;
+        match f.try_lock() {
+            Ok(()) => Ok(f),
+            Err(TryLockError::WouldBlock) => anyhow::bail!("busy"),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    pub fn stop(self) -> Result<File> {
+        File::create_new(self.base.join("stopping"))?;
+        Ok(self.dir)
+    }
+}
+
+pub(super) fn await_removal(dir: File) -> Result<()> {
+    let start = Instant::now();
+    while dir.metadata()?.nlink() != 0 {
+        ensure!(start.elapsed() < Duration::from_secs(7), "shutdown_pending");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
+pub(in crate::vm) struct Timer {
+    next: Instant,
+    until: u64,
+}
+
+pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Option<Timer>> {
+    let Some(raw) = std::env::var_os("PAGEROOST_API_LEASE") else {
+        return Ok(None);
+    };
+    let config: Config = serde_json::from_str(raw.to_str().context("invalid lease")?)?;
+    ensure!(
+        config.uid != 0 && (2..=3600).contains(&config.ttl_s),
+        "invalid lease"
+    );
+    let mut lease = Lease {
+        config,
+        name: name.into(),
+        generation: boot.into(),
+        until: u64::MAX,
+    };
+    let base = Path::new(slot.base);
+    File::create_new(base.join("agent.lock"))?;
+    File::create_new(base.join("agent.flight"))?;
+    lease.renew(base, now()?)?;
+    Ok(Some(Timer {
+        next: Instant::now(),
+        until: lease.until,
+    }))
+}
+
+impl Timer {
+    pub(in crate::vm) fn expired(&mut self, slot: Slot) -> Result<bool> {
+        if Instant::now() < self.next {
+            return Ok(false);
+        }
+        self.next = Instant::now() + Duration::from_millis(250);
+        // Heartbeats can only extend a live lease. Leave the disk and locks
+        // alone until the last observed deadline, including while idle.
+        if now()? < self.until {
+            return Ok(false);
+        }
+        let gate = Gate::open(slot)?;
+        self.until = gate.lease.until;
+        if now()? < self.until {
+            return Ok(false);
+        }
+        // A request admitted before expiry gets its bounded execution window.
+        // The API might have died, dropping its lock while PID 1 was still busy.
+        let flight = File::open(gate.base.join("agent.flight"))?;
+        match flight.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+            Ok(()) => {}
+        }
+        if job(Path::new(slot.root), &gate.lease.generation, Work::Status)?
+            .active
+            .is_some()
+        {
+            return Ok(false);
+        }
+        eprintln!("Agent lease expired for {}", gate.lease.name);
+        Ok(true)
+    }
+}

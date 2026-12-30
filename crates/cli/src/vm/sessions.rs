@@ -103,6 +103,16 @@ pub(super) fn imported(id: &str) -> Result<bool> {
 }
 
 pub(super) fn start(name: &str, cache: &Path, source: Option<&Path>) -> Result<()> {
+    launch(name, cache, source, std::env::args_os().skip(1), None)
+}
+
+pub(super) fn launch(
+    name: &str,
+    cache: &Path,
+    source: Option<&Path>,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    lease: Option<String>,
+) -> Result<()> {
     ensure!(
         Path::new("/run/systemd/system").is_dir(),
         "named sessions require systemd. See docs/m14.md for foreground mode"
@@ -136,6 +146,7 @@ pub(super) fn start(name: &str, cache: &Path, source: Option<&Path>) -> Result<(
         .transpose()?;
     let result = Command::new("/usr/bin/systemd-run")
         .args(disk.as_ref().map(super::workspace::handoff))
+        .args(lease.map(|v| format!("--setenv=PAGEROOST_API_LEASE={v}")))
         .args([
             "--quiet",
             "--collect",
@@ -153,7 +164,7 @@ pub(super) fn start(name: &str, cache: &Path, source: Option<&Path>) -> Result<(
         .arg(format!("--setenv=PAGEROOST_MANAGED_SLOT={}", s.name))
         .arg("--")
         .arg(std::env::current_exe()?)
-        .args(std::env::args_os().skip(1))
+        .args(args)
         .status()
         .context("start systemd service")?;
     ensure!(

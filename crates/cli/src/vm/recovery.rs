@@ -243,6 +243,10 @@ fn stop(handle: &File) -> Result<()> {
 }
 
 pub(super) fn recover(id: &str, discard: bool) -> Result<()> {
+    checked_recover(id, discard, None)
+}
+
+pub(super) fn checked_recover(id: &str, discard: bool, generation: Option<&str>) -> Result<()> {
     let slot = sessions::resolve(id)?;
     let dir = directory(slot)?;
     match dir.try_lock() {
@@ -252,6 +256,11 @@ pub(super) fn recover(id: &str, discard: bool) -> Result<()> {
     }
     let owner = read_owner(slot, &dir)?;
     ensure!(sessions::resolve(id)?.name == slot.name, "session changed");
+    if let Some(expected) = generation {
+        let saved: pr_protocol::Reply =
+            serde_json::from_slice(&fs::read(Path::new(slot.base).join("identity"))?)?;
+        ensure!(saved.boot_id == expected, "stale generation");
+    }
     let current = owner.host_boot == boot()?;
     ensure!(
         !current || !owner.launching,

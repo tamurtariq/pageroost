@@ -1,3 +1,4 @@
+mod api;
 mod doctor;
 mod recovery;
 mod sessions;
@@ -129,6 +130,14 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Serve the local v1 agent API for the invoking account.
+    Serve {
+        /// Only import relative project paths below this trusted directory.
+        #[arg(long)]
+        workspace_root: PathBuf,
+        #[arg(long)]
+        cache: PathBuf,
+    },
     /// Check KVM, systemd, slot availability and guest files without booting.
     Doctor {
         /// Check an explicitly prepared runtime.
@@ -625,12 +634,19 @@ fn boot(
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
-    if matches!(lifecycle, Lifecycle::Managed(..)) {
+    let mut lease = None;
+    if let Lifecycle::Managed(name, _) = &lifecycle {
+        lease = api::install(slot, name, &health.boot_id)?;
         sessions::notify_ready()?;
     }
     if !matches!(lifecycle, Lifecycle::Smoke) {
         while !Path::new(slot.base).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
             jail.check()?;
+            if let Some(timer) = lease.as_mut()
+                && timer.expired(slot)?
+            {
+                break;
+            }
             if let Some(actor) = actor.as_mut() {
                 if let Err(error) = actor.step() {
                     actor.quarantine(&error);
@@ -781,6 +797,10 @@ pub fn run() -> Result<()> {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }
     match cli.action {
+        Action::Serve {
+            workspace_root,
+            cache,
+        } => api::serve(&workspace_root, &cache)?,
         Action::Doctor {
             cache,
             runtime,
