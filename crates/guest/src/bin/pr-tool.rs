@@ -43,32 +43,59 @@ fn main() -> std::io::Result<()> {
         match (op.as_str(), mode.as_str()) {
             ("Build", "make") => return run("/usr/bin/make", &["-j1"]),
             ("Test", "make") => return run("/usr/bin/make", &["-j1", "test"]),
-            ("Build", "plain") => {
+            ("Build", "python") => {
+                return run("/usr/bin/python3", &["-I", "-m", "compileall", "-q", "."]);
+            }
+            ("Test", "python") => {
+                return run("/usr/bin/python3", &["-m", "unittest", "discover", "-v"]);
+            }
+            ("Build", "plain" | "cpp") => {
+                let cpp = mode == "cpp";
                 let mut sources = Vec::new();
                 for entry in fs::read_dir(".")? {
                     let entry = entry?;
                     if entry.file_type()?.is_file()
-                        && entry.path().extension().is_some_and(|s| s == "c")
+                        && entry
+                            .path()
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| {
+                                if cpp {
+                                    matches!(s, "cpp" | "cc" | "cxx")
+                                } else {
+                                    s == "c"
+                                }
+                            })
                     {
                         sources.push(entry.path());
                     }
                 }
                 sources.sort();
                 if sources.is_empty() {
-                    return Err(io::Error::other("no C sources"));
+                    return Err(io::Error::other("no matching sources"));
                 }
                 if let Err(err) = fs::remove_file(".pageroost-program")
                     && err.kind() != io::ErrorKind::NotFound
                 {
                     return Err(err);
                 }
-                return Err(process::Command::new("/usr/bin/gcc")
-                    .args(["-std=c17", "-Wall", "-Wextra", "-I.", "-Iinclude"])
-                    .args(sources)
-                    .args(["-lm", "-o", ".pageroost-program"])
-                    .exec());
+                return Err(process::Command::new(if cpp {
+                    "/usr/bin/g++"
+                } else {
+                    "/usr/bin/gcc"
+                })
+                .args([
+                    if cpp { "-std=c++17" } else { "-std=c17" },
+                    "-Wall",
+                    "-Wextra",
+                    "-I.",
+                    "-Iinclude",
+                ])
+                .args(sources)
+                .args(["-lm", "-o", ".pageroost-program"])
+                .exec());
             }
-            ("Test", "plain") => return run("./.pageroost-program", &[]),
+            ("Test", "plain" | "cpp") => return run("./.pageroost-program", &[]),
             _ => {
                 return Err(io::Error::other(
                     "imported workspaces support build and test only",
@@ -76,7 +103,16 @@ fn main() -> std::io::Result<()> {
             }
         }
     }
+    let developer = std::path::Path::new("/etc/pageroost-runtime").exists();
     match op.as_str() {
+        "Cache" | "Search" if developer => {
+            return Err(io::Error::other(
+                "benchmark fixture unavailable in developer guest",
+            ));
+        }
+        "Build" if developer => {
+            return run("/usr/bin/make", &["-s", "-j1", "-f", "/example/Makefile"]);
+        }
         "Worker" => {
             for n in 1_u64.. {
                 fs::write("count.tmp", n.to_string())?;

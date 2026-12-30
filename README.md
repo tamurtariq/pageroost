@@ -6,6 +6,8 @@ PageRoost runs your C project in a local Firecracker microVM. Import a directory
 
 The long-term goal is a lightweight Linux guest for developers, AI agents and orchestrators. The model runs outside the guest. The systems question is how little host memory a waiting workspace can use while keeping the next tool call fast. This preview supports trusted local projects.
 
+**M20 source build** · [Choose C, C++, Python, shell or the separate benchmark guest](docs/m20.md). Prepare a profile with `./pageroost init --runtime python`, then use `./pageroost create app --runtime python --workspace ./examples/python`. The v0.1.1 downloads below retain their original C profile.
+
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.
@@ -46,6 +48,8 @@ The [distribution guide](docs/m19.md) covers the [public GHCR image](https://git
 Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
 
 ## Research milestones
+
+The [M20 C workspace pilot](docs/m20.md#sustained-c-workspace-comparison) exercised 6,064 scheduled rebuilds. Four idle sessions used 1,118 MiB of host cgroup memory versus 2,601 MiB on v0.1.1, mostly from smaller private disk copies. M20 ran eight sessions under 3 GiB without hitting the cap. Both versions completed eight. Per-trial latency varied enough that a repeatable p99 improvement remains unproven.
 
 **v0.1 keeps native free-page reporting, unrestricted CPU placement and no build gate by default.** The [M13 AC comparison](docs/m13.md) covered 48 WSL2 fleets and 9,216 timed builds. M13 saved 6.02–7.39% mean memory versus native, with less than 0.2% difference from either M12 or M8. Its p99 stayed within 10% of native or faster in five of twelve rounds. All four policies ran eight sessions, but none met the fixed density budget in every round at any tested size. Adaptive admission remains opt-in.
 

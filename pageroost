@@ -2,10 +2,11 @@
 # Build as the caller, elevate only the host CLI.
 set -euo pipefail
 checkout=$(dirname "$(realpath "$0")")
-cache="$HOME/.cache/pageroost/v0.1"
+cache="$HOME/.cache/pageroost/m20"
 export CARGO_TARGET_DIR="$cache/target"
 bin="$CARGO_TARGET_DIR/release/pageroost"
 packaged=false
+runtime=c
 if [[ -f "$checkout/PACKAGE.sha256" ]]; then
     packaged=true
     bin="$checkout/libexec/pageroost"
@@ -25,7 +26,11 @@ prerequisites() {
         export PATH="$CARGO_HOME/bin:$PATH"
     fi
     local missing=() tool
-    local tools=(gcc make as ld strip curl tar python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib)
+    local tools=(make strip curl tar python3 mke2fs e2fsck resize2fs flock dpkg-query dash awk)
+    if [[ $runtime != python && $runtime != shell ]]; then tools+=(gcc as ld ar ranlib); fi
+    if [[ $runtime == cpp && -z ${PAGEROOST_CPP_ROOT:-} ]] && ! command -v g++ >/dev/null; then
+        tools+=(apt-get dpkg-deb)
+    fi
     if ! $packaged; then
         tools+=(rustup cargo objcopy xz bc bison flex)
         [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
@@ -33,8 +38,10 @@ prerequisites() {
     for tool in "${tools[@]}"; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
-    [[ -f /usr/include/stdio.h ]] || missing+=(libc6-dev)
-    [[ -f /usr/include/linux/version.h ]] || missing+=(linux-libc-dev)
+    if ! $packaged || [[ $runtime != python && $runtime != shell ]]; then
+        [[ -f /usr/include/stdio.h ]] || missing+=(libc6-dev)
+        [[ -f /usr/include/linux/version.h ]] || missing+=(linux-libc-dev)
+    fi
     if (( ${#missing[@]} )); then
         echo "Missing tools: ${missing[*]}. See docs/install.md for Ubuntu prerequisites." >&2
         exit 1
@@ -43,12 +50,36 @@ prerequisites() {
 
 case ${1:-help} in
     init)
-        [[ $# == 1 && $EUID != 0 ]] || { echo 'Run ./pageroost init as your normal user, without arguments.' >&2; exit 2; }
+        [[ $EUID != 0 ]] || { echo 'Run ./pageroost init as your normal user.' >&2; exit 2; }
+        if [[ $# == 3 && $2 == --runtime ]]; then runtime=$3
+        elif [[ $# == 2 && $2 == --runtime=* ]]; then runtime=${2#*=}
+        elif [[ $# != 1 ]]; then echo 'Usage: ./pageroost init [--runtime NAME]' >&2; exit 2
+        fi
+        case "$runtime" in
+            c|cpp|python|shell|benchmark) ;;
+            *) echo 'Choose c, cpp, python, shell or benchmark.' >&2; exit 2 ;;
+        esac
         cd "$checkout"
         prerequisites
         mkdir -p -m 700 "$cache"
         exec 9>"$cache/init.lock"
         flock -n 9 || { echo 'Another init is running.' >&2; exit 1; }
+        export PAGEROOST_RUNTIME="$runtime"
+        # Clean source checkouts need only one kernel build across profiles.
+        # Keep existing M1 caches read-only, including explicit benchmark inputs.
+        if ! $packaged && [[ -z ${PAGEROOST_M1_CACHE:-} && ! -f $HOME/.cache/pageroost-m1/image/SHA256SUMS ]]; then
+            export PAGEROOST_M1_CACHE="$cache/base"
+            key=$(sha256sum guest/kernel/{build.sh,m1.config} | sha256sum | cut -d' ' -f1)
+            if [[ ! -f $cache/base/image/SHA256SUMS || $(cat "$cache/base/key" 2>/dev/null || true) != "$key" ]]; then
+                PAGEROOST_CACHE="$cache/base" bash guest/kernel/build.sh
+                (cd "$cache/base/image" && sha256sum vmlinux kernel.config > SHA256SUMS)
+                echo "$key" > "$cache/base/key"
+            fi
+            if [[ ! -f $cache/base/fc.tgz ]]; then
+                PAGEROOST_CACHE="$cache/base" bash scripts/firecracker.sh
+            fi
+        fi
+        if [[ $runtime != c ]]; then cache="$cache/runtimes/$runtime"; fi
         if $packaged; then
             sha256sum --check --quiet PACKAGE.sha256
             echo 'Using the verified prebuilt Linux guest kernel.'
@@ -60,15 +91,17 @@ case ${1:-help} in
             if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
                 rustup target add x86_64-unknown-linux-musl
             fi
-            PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
+            PAGEROOST_HOST_TARGET="$CARGO_TARGET_DIR" PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
         fi
-        if ! $packaged; then echo "Setup complete. Run $0 doctor, then $0 create dev-01."; fi
+        if ! $packaged; then echo "Setup complete. Run $0 doctor --runtime $runtime."; fi
         exit 0
         ;;
     help|-h|--help)
         if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
         echo 'PageRoost v0.1.1 developer preview · trusted local coding sessions'
         echo '  ./pageroost init             Prepare the guest as a normal user'
+        echo '  ./pageroost init --runtime python    Choose c, cpp, python, shell or benchmark'
+        echo '  ./pageroost create app --runtime python --workspace ./my-project'
         echo '  ./pageroost doctor           Check KVM, systemd and the image'
         echo '  ./pageroost create dev-01    Start a named background session'
         echo '  ./pageroost create app --workspace ./examples/vector'

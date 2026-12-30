@@ -60,7 +60,7 @@ def mount_id(fd):
     raise ValueError("cannot establish workspace mount identity")
 
 
-def snapshot(source, dest):
+def snapshot(source, dest, runtime="c"):
     remaining, entries, scans = LIMIT, ENTRIES, SCAN_LIMIT
 
     def copy_tree(parent, target, depth):
@@ -125,9 +125,13 @@ def snapshot(source, dest):
         os.close(root)
     if any((dest / name).is_file() for name in MAKEFILES):
         return "make"
-    if any(p.is_file() for p in dest.glob("*.c")):
+    if runtime == "python" and any(p.is_file() for p in dest.glob("*.py")):
+        return "python"
+    if runtime == "cpp" and any(p.is_file() and p.suffix in (".cpp", ".cc", ".cxx") for p in dest.iterdir()):
+        return "cpp"
+    if runtime in ("c", "cpp", "benchmark") and any(p.is_file() for p in dest.glob("*.c")):
         return "plain"
-    raise ValueError("expected a top-level Makefile or .c files")
+    raise ValueError(f"expected a top-level Makefile or compatible sources for runtime {runtime}")
 
 
 def main():
@@ -137,7 +141,7 @@ def main():
         root = Path(temp) / "disk"
         root.mkdir()
         root.chmod(0o755)
-        mode = snapshot(sys.argv[1], root / "import")
+        mode = snapshot(sys.argv[1], root / "import", sys.argv[2] if len(sys.argv) > 2 else "c")
         (root / "workspace-mode").write_text(mode)
         (root / "workspace-mode").chmod(0o444)
         image = Path(temp) / "work.ext4"

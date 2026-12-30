@@ -91,6 +91,33 @@ extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+const RUNTIMES: [&str; 5] = ["c", "cpp", "python", "shell", "benchmark"];
+
+fn runtime_cache(mut cache: PathBuf, runtime: Option<&str>) -> Result<PathBuf> {
+    let Some(runtime) = runtime else {
+        return Ok(cache);
+    };
+    ensure!(RUNTIMES.contains(&runtime), "invalid runtime");
+    if runtime != "c" {
+        cache = cache.join("runtimes").join(runtime);
+    }
+    let image = cache.join("image");
+    let marker = image.join("runtime");
+    let hint = || format!("run ./pageroost init --runtime {runtime} first");
+    ensure!(
+        fs::read_to_string(&marker).with_context(hint)? == format!("{runtime}\n"),
+        "runtime mismatch"
+    );
+    let expected = format!("{}  runtime", sha(&marker)?);
+    ensure!(
+        fs::read_to_string(image.join("SHA256SUMS"))?
+            .lines()
+            .any(|s| s == expected),
+        "runtime checksum mismatch"
+    );
+    Ok(cache)
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -104,6 +131,9 @@ struct Cli {
 enum Action {
     /// Check KVM, systemd, slot availability and guest files without booting.
     Doctor {
+        /// Check an explicitly prepared runtime.
+        #[arg(long, value_parser = RUNTIMES)]
+        runtime: Option<String>,
         /// Guest cache. The ./pageroost launcher supplies this automatically.
         #[arg(long)]
         cache: PathBuf,
@@ -127,7 +157,10 @@ enum Action {
         /// Lowercase letters, digits and hyphens, starting with a letter.
         #[arg(conflicts_with = "id")]
         name: Option<String>,
-        /// Copy a trusted local C project into a new named session.
+        /// Select a prepared guest toolchain (C by default).
+        #[arg(long, value_parser = RUNTIMES)]
+        runtime: Option<String>,
+        /// Copy a trusted local project into a new named session.
         #[arg(long, requires = "name", value_name = "DIR")]
         workspace: Option<PathBuf>,
         /// Explicit foreground slot (m1 through m8, default m1).
@@ -266,6 +299,34 @@ fn named_and_foreground_arguments() {
     assert!(parse(&["dev-01", "--id", "m1"]).is_err());
     assert!(parse(&["--workspace", "./src"]).is_err());
     assert!(parse(&["dev-01", "--workspace", "./src"]).is_ok());
+    for runtime in RUNTIMES {
+        assert!(parse(&["dev", "--runtime", runtime, "--workspace", "."]).is_ok());
+    }
+    assert!(parse(&["dev", "--runtime", "../cpp"]).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_runtime_is_verified_in_its_own_cache() {
+    let root = std::env::temp_dir().join(format!("pr-runtime-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let cache = root.join("runtimes/python");
+    let image = cache.join("image");
+    fs::create_dir_all(&image).unwrap();
+    let marker = image.join("runtime");
+    fs::write(&marker, "python\n").unwrap();
+    fs::write(
+        image.join("SHA256SUMS"),
+        format!("{}  runtime\n", sha(&marker).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(runtime_cache(root.clone(), Some("python")).unwrap(), cache);
+    assert!(runtime_cache(root.clone(), Some("cpp")).is_err());
+    fs::write(image.join("SHA256SUMS"), "wrong  runtime\n").unwrap();
+    assert!(runtime_cache(root.clone(), Some("python")).is_err());
+    fs::write(&marker, "shell\n").unwrap();
+    assert!(runtime_cache(root.clone(), Some("python")).is_err());
+    fs::remove_dir_all(&root).unwrap();
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -720,7 +781,11 @@ pub fn run() -> Result<()> {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }
     match cli.action {
-        Action::Doctor { cache, json } => doctor::run(&cache, json)?,
+        Action::Doctor {
+            cache,
+            runtime,
+            json,
+        } => doctor::run(&runtime_cache(cache, runtime.as_deref())?, json)?,
         Action::List { json } => sessions::list(json)?,
         Action::Stats { id, json } => sessions::stats(&id, json)?,
         Action::Edit { id, value } => run_tool(&id, Tool::Edit, value)?,
@@ -762,6 +827,7 @@ pub fn run() -> Result<()> {
         Action::Status { id } => command(&id, Work::Status)?,
         Action::Create {
             name,
+            runtime,
             workspace,
             cache,
             profile,
@@ -779,6 +845,10 @@ pub fn run() -> Result<()> {
             max_balloon_mib,
             idle_ms,
         } => {
+            if matches!(runtime.as_deref(), Some("python" | "shell")) {
+                ensure!(workspace.is_some(), "this runtime requires --workspace DIR");
+            }
+            let cache = runtime_cache(cache, runtime.as_deref())?;
             let profile =
                 profile.unwrap_or_else(|| if name.is_some() { CODING } else { PROFILE }.into());
             ensure!(

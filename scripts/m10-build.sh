@@ -8,5 +8,5 @@ for old in "${PAGEROOST_M7_CACHE:-$HOME/.cache/pageroost-m7}" "$HOME"/.cache/pag
         exit 1
     fi
 done
-export CARGO_TARGET_DIR="$cache/target" PAGEROOST_M10=1
+export CARGO_TARGET_DIR="${PAGEROOST_HOST_TARGET:-$cache/target}" PAGEROOST_M10=1
 PAGEROOST_M7_CACHE="$cache" bash scripts/m7-build.sh

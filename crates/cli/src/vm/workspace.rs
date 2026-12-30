@@ -37,11 +37,21 @@ pub(super) fn snapshot(cache: &Path, source: &Path) -> Result<File> {
         .custom_flags(libc::O_TMPFILE)
         .open("/srv")
         .context("create temporary work disk in /srv")?;
+    let runtime = match fs::read_to_string(image.join("runtime")) {
+        Ok(value) => value,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "c".into(),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        super::RUNTIMES.contains(&runtime.trim()),
+        "unknown guest runtime"
+    );
     let status = Command::new("/usr/bin/python3")
         .env_clear()
         .env("PATH", "/usr/bin:/usr/sbin")
         .args(["-I", "-c", include_str!("workspace.py")])
         .arg(source)
+        .arg(runtime.trim())
         .uid(account("SUDO_UID")?)
         .gid(account("SUDO_GID")?)
         .stdin(Stdio::null())

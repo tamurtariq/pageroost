@@ -25,9 +25,11 @@ jobs:
           python -m py_compile scripts/package.py
           ./pageroost --help
           bash -n guest/c-toolchain.sh
+          bash -n guest/developer.sh
           python -m unittest discover -s tests/m15
           python -m unittest discover -s tests/m17
           python -m unittest discover -s tests/m18
+          python -m unittest discover -s tests/m20
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
