@@ -8,6 +8,8 @@ license = "MIT"
 edition = "2024"
 rust-version = "1.95"
 publish = false
+repository = "https://github.com/tamurtariq/pageroost"
+homepage = "https://tools.foviq.com/open-source/pageroost/"
 
 [workspace.dependencies]
 anyhow = "1"

@@ -1,0 +1,33 @@
+name: Distribution QA
+on:
+  push:
+    branches: [m19-distribution]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-crates.sh
+
+  nix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - run: nix flake lock && cat flake.lock
+      - run: nix flake check --no-update-lock-file -L
+      - run: |
+          nix build --no-update-lock-file -L
+          ./result/bin/pageroost --version
+          nix develop --no-update-lock-file -c bash -c 'cargo --version && rustc --version && cargo test --locked -p pageroost'

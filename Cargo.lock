@@ -223,11 +223,23 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
- "pr-policy",
- "pr-protocol",
+ "pageroost-policy",
+ "pageroost-protocol",
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "pageroost-policy"
+version = "0.1.1"
+
+[[package]]
+name = "pageroost-protocol"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -248,19 +260,7 @@ name = "pr-init"
 version = "0.1.1"
 dependencies = [
  "libc",
- "pr-protocol",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "pr-policy"
-version = "0.1.1"
-
-[[package]]
-name = "pr-protocol"
-version = "0.1.1"
-dependencies = [
+ "pageroost-protocol",
  "serde",
  "serde_json",
 ]
