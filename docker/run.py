@@ -31,6 +31,7 @@ def run(source):
         raise RuntimeError("KVM required. Pass --device /dev/kvm and use the documented jailer options.")
     if source == Path("/workspace") and not os.statvfs(source).f_flag & os.ST_RDONLY:
         raise RuntimeError("mount /workspace read-only")
+    print("Importing trusted workspace as a non-root user", flush=True)
     snapshot(source)
     # Mirror the v0.1.1 systemd readiness contract without mounting host systemd.
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ready:
@@ -38,6 +39,7 @@ def run(source):
         ready.settimeout(0.2)
         env = {"PAGEROOST_MANAGED_SLOT": "m1", "PAGEROOST_WORK_DISK": str(DISK),
                "NOTIFY_SOCKET": NOTIFY, "PATH": "/usr/local/bin:/usr/bin:/usr/sbin"}
+        print("Starting Firecracker", flush=True)
         vm = subprocess.Popen([CLI, "create", "app", "--cache", CACHE,
                                "--workspace", str(source)], env=env)
         try:
@@ -80,5 +82,5 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, stop)
     try:
         run(Path("/example" if sys.argv[1] == "demo" else "/workspace"))
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+    except (RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(f"PageRoost: {error}")
