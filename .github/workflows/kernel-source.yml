@@ -1,0 +1,48 @@
+name: Attach verified Linux source to a preview draft
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft preview tag using Linux 6.12.123
+        type: string
+        default: v0.1.1
+        required: true
+
+permissions: {}
+
+jobs:
+  attach:
+    if: github.repository == 'tamurtariq/pageroost' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      FILE: linux-6.12.123.tar.xz
+      DIGEST: 392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
+    steps:
+      - name: Require a matching draft and published checksum inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName |
+            jq -e --arg tag "$TAG" '.isDraft and .isPrerelease and .tagName == $tag'
+          gh release download "$TAG" --pattern SHA256SUMS
+          grep -Fx "$DIGEST  $FILE" SHA256SUMS
+      - name: Fetch and verify the original kernel archive
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/$FILE" -o "$FILE"
+          printf '%s  %s\n' "$DIGEST" "$FILE" | sha256sum -c -
+      - name: Attach source without replacing any existing asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease | jq -e '.isDraft and .isPrerelease'
+          gh release upload "$TAG" "$FILE"
