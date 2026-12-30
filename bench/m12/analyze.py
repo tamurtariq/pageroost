@@ -25,10 +25,10 @@ def validate(meta):
     return {name:value for value,name in (x.split() for x in meta["image"].splitlines())}["image-id"]
 
 
-def permits(events):
+def permits(events, *, lanes=ADMISSION['lanes']):
     """Replay one shared monotonic clock and all lane holds across the fleet."""
     previous = None
-    released = [0]*ADMISSION["lanes"]
+    released = [0]*lanes
     for e in sorted(events,key=lambda x:x["admission"]["admitted_ns"]):
         p = e["admission"]
         counters(p, ["lane","queued_ns","admitted_ns","prior_ns","finished_ns","stagger_ns","retries"])
@@ -69,10 +69,11 @@ def admission_metrics(rows):
                 max_admit_ms=max(elapsed), max_stagger_ms=max(r["stagger_ms"] for r in rows))
 
 
-def verify(path, candidate, records):
+def verify(path, candidate, records, *, settings=ADMISSION, replay=None):
+    lanes = settings.get("elastic", {}).get("max_lanes", settings["lanes"])
     events = {}
     for slot,boot in load(path/"boots.json").items():
-        require(boot.get("build_admission") == (ADMISSION if candidate else None),
+        require(boot.get("build_admission") == (settings if candidate else None),
                 "admission configuration drift")
         for e in lines(path/f"{slot}-policy.jsonl"):
             require(e["event"]!="admission_timeout", "admission timeout")
@@ -84,7 +85,9 @@ def verify(path, candidate, records):
                 require(key not in events,"duplicate receipt")
                 events[key] = e
     if candidate:
-        permits(events.values())
+        permits(events.values(), lanes=lanes)
+        if replay:
+            replay(events, records)
     for row in records:
         e = events.pop((row["slot"],row["id"]))
         row["dispatch_ns"] = e["dispatch_ns"]
@@ -101,7 +104,7 @@ def verify(path, candidate, records):
     peak = concurrency(timed)
     out = dict(peak_dispatched=peak)
     if candidate:
-        require(peak<=ADMISSION["lanes"], "concurrency cap exceeded")
+        require(peak<=lanes, "concurrency cap exceeded")
         out.update(admission_metrics(timed))
     return out
 

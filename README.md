@@ -1,8 +1,10 @@
 # PageRoost
 
-**M12 · Concurrent build limits and bounded staggering**
+**M13 · Adaptive build admission**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+[M13](docs/m13.md) adds opt-in `--adaptive-admission` to M12's build gate. Each supervisor estimates contention from recent guest builds and can borrow extra permits after sustained queueing. A four-guest WSL2 check exercised the fourth permit in all five synchronized bursts. The AC comparison against M12, M8 and native reporting is pending.
 
 The [M12 AC study](docs/m12.md) compared 40 WSL2 fleets and 7,168 incremental builds. M12 kept at most three builds in flight and saved **5.95–7.44%** mean memory versus native reporting. M8's static sibling masks alone had lower median p99 at all three sizes. Four and six sessions completed four counterbalanced rounds each. Eight sessions has two matched rounds after AC interruptions. The new `--limit-builds` flag remains opt-in.
 

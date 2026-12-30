@@ -66,6 +66,7 @@ fn settled_pulse_zeros_during_idle_and_wait_end_needs_no_patch() {
     let mut actor = Actor {
         cpu: None,
         limit_builds: false,
+        admission_feedback: None,
         channel: None,
         root: &dir,
         hello: &hello,
@@ -129,6 +130,7 @@ fn exercise_heartbeat_loss(persistent: bool) {
     let mut actor = Actor {
         cpu: None,
         limit_builds: false,
+        admission_feedback: None,
         channel: persistent.then(transport::Session::default),
         root: &dir,
         hello: &hello,
@@ -204,6 +206,7 @@ fn simulate(lost: bool) {
     let mut actor = Actor {
         cpu: None,
         limit_builds: false,
+        admission_feedback: None,
         channel: None,
         root: &dir,
         hello: &hello,

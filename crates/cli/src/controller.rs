@@ -54,6 +54,7 @@ pub struct Config {
     pub isolate_cold_start: bool,
     pub contention_aware: bool,
     pub limit_builds: bool,
+    pub adaptive_admission: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -82,6 +83,7 @@ impl Config {
             isolate_cold_start: false,
             contention_aware: false,
             limit_builds: false,
+            adaptive_admission: false,
         })
     }
 }
@@ -120,6 +122,7 @@ pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
 
 pub struct Actor<'a> {
     limit_builds: bool,
+    admission_feedback: Option<admission::Feedback>,
     pub cpu: Option<crate::placement::Adaptive>,
     channel: Option<transport::Session>,
     root: &'a Path,
@@ -161,6 +164,7 @@ impl<'a> Actor<'a> {
         let log = File::create_new(base.join("policy.jsonl"))?;
         let mut actor = Self {
             limit_builds: config.limit_builds,
+            admission_feedback: config.adaptive_admission.then(admission::Feedback::default),
             cpu: None,
             channel: config.persistent.then(transport::Session::default),
             root,
@@ -335,7 +339,12 @@ impl<'a> Actor<'a> {
                 timeout_ms,
                 ..
             } if self.limit_builds => {
-                let Some(permit) = admission::acquire(Path::new("/run"), timeout_ms)? else {
+                let Some(permit) = admission::acquire(
+                    Path::new("/run"),
+                    timeout_ms,
+                    self.admission_feedback.as_ref(),
+                )?
+                else {
                     self.record(json!({"event":"admission_timeout","action":msg.action,"received_ns":start}))?;
                     return Ok(Outcome {
                         boot_id: self.hello.boot_id.clone(),
@@ -374,7 +383,8 @@ impl<'a> Actor<'a> {
             )
         }
         .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
-        let admission = permit.map(admission::Permit::finish);
+        let admission =
+            permit.map(|permit| permit.finish(self.admission_feedback.as_mut(), &result));
         let cpu = match (&mut self.cpu, cpu_before) {
             (Some(cpu), Some(before)) if result.state == "exited" && result.exit == Some(0) => {
                 let start = ns();
