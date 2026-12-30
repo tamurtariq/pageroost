@@ -8,7 +8,7 @@ profile pageroost-m19 flags=(attach_disconnected,mediate_deleted) {
 
   # The jailer creates a private mount namespace before these operations.
   mount options=(rslave) -> /,
-  mount options=(bind) /srv/pageroost-m1/firecracker/m1/root/ -> /srv/pageroost-m1/firecracker/m1/root/,
+  mount options=(rbind) /srv/pageroost-m1/firecracker/m1/root/ -> /srv/pageroost-m1/firecracker/m1/root/,
   pivot_root /srv/pageroost-m1/firecracker/m1/root/,
   umount /old_root/,
 
