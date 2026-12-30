@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, fs, io, mem::size_of};
 
 mod adaptive;
+mod load;
 pub use adaptive::Adaptive;
 
 #[derive(Clone, Serialize)]

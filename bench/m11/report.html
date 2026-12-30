@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost • M11 on AC</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#143436;background:#f4f6f2;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:44px 24px}
+header,nav,.row,.key{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+nav,.key{justify-content:flex-start;gap:6px}
+h1{font:normal clamp(36px,5vw,60px)/1.08 Georgia,serif;margin:30px 0 12px;letter-spacing:-.04em}
+h2{font-size:21px;letter-spacing:-.03em;margin:0 0 8px}
+small,th{font:600 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.05em}
+p,small,footer{color:#496362}p{margin:8px 0 14px;max-width:82ch}
+section,footer{border-top:1px solid #becfc6;margin-top:26px;padding-top:22px}
+button{font:inherit;font-size:14px;padding:7px 15px;background:none;border:1px solid #acbcb4;border-radius:6px;cursor:pointer;color:inherit}
+button[aria-pressed=true]{background:#145950;border-color:#145950;color:white}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px;margin:20px 0}
+article{padding:16px;background:white;border:1px solid #d9e3de;border-radius:9px}
+strong{font-size:32px;letter-spacing:-.04em;display:block}
+.scroll{overflow-x:auto}table{border-collapse:collapse;white-space:nowrap;width:100%}td,th{text-align:right;padding:12px 10px;border-bottom:1px solid #d9e3de}
+td:first-child,th:first-child{text-align:left}tbody tr:first-child{background:#dfede7;font-weight:600}
+.key{font-size:13px;gap:18px;margin:12px 0}.key i{display:inline-block;width:11px;height:11px;margin-right:6px}
+.track{display:grid;grid-template-columns:62px 1fr 90px;gap:14px;align-items:center;font-size:15px;margin:18px 0}
+.track b{text-align:right}.line{position:relative;height:30px;background:#e6ebe6;border-radius:5px}
+.line i,.line span{position:absolute;top:50%;transform:translate(-50%,-50%);display:block}
+.line span{height:4px;background:#859d97}
+.line i{width:12px;height:12px;border-radius:50%;border:1px solid white}
+.line i.mid{height:28px;width:3px;background:#092f2d;border:none;border-radius:1px}
+#note{padding:13px;background:#e0ede7;max-width:none}a{color:#135e55}footer{font-size:14px}
+@media(max-width:540px){main{padding:24px 12px}.track{grid-template-columns:54px 1fr 70px;font-size:13px;gap:8px}.cards{grid-template-columns:repeat(2,1fr);gap:6px}article{padding:10px}strong{font-size:24px}}
+</style>
+<main>
+<header><small>PageRoost &nbsp; / &nbsp; M11</small><small>WSL2 · AC verified · 8 GiB fleet limit</small></header>
+<h1>Build latency under contention</h1>
+<p>Each supervisor ran four times per fleet size, once in each position. The same instrumented guest and incremental build schedule ran throughout.</p>
+<section>
+<div class="row"><h2>Concurrent sessions</h2><nav id="levels" aria-label="Concurrent sessions"></nav></div>
+<div id="cards" class="cards" aria-live="polite"></div>
+<div class="scroll"><table><thead><tr><th>Supervisor</th><th>Mean MiB</th><th>Saved vs native</th><th>Median p99</th><th>Pooled p99</th><th>Builds</th></tr></thead><tbody id="arms"></tbody></table></div>
+</section>
+<section>
+<h2>How much did the rounds vary?</h2>
+<p>Dots show the scheduled build p99 in each round. The vertical marker shows the median of the four p99s. Pooled p99 uses all builds together.</p>
+<div class="key" id="legend"></div>
+<div id="plot"></div>
+<p id="note"></p>
+</section>
+<section>
+<div class="row"><h2>Host execution</h2><nav id="rounds" aria-label="Round"></nav></div>
+<p id="order"></p>
+<div class="scroll"><table><thead><tr><th>Supervisor</th><th>p99 ms</th><th>Wide builds</th><th>vCPU run ms</th><th>Queue ms</th><th>Overlap</th><th>Win busy %</th><th>Win perf %</th></tr></thead><tbody id="host"></tbody></table></div>
+<p>Wide builds counts all incremental builds with wide affinity. The last five columns average over builds at or above that trial’s p99. Overlap counts other concurrent builds. Windows readings cover the whole machine in roughly 0.5 s intervals. Performance relative to nominal can exceed 100%.</p>
+</section>
+<footer><p id="detail"></p>
+<a href="trials.csv">Trial metrics</a> · <a href="comparisons.csv">Matched differences</a> · <a href="builds.csv">Build profiles</a> · <a href="summary.json">Run evidence</a>
+</footer>
+</main>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const names={m11:"M11",m10:"M10",m8:"M8",native:"Native"};
+const colors=["#136e63","#cf7639","#4b74ad","#8e538f"];
+const levels=[...new Set(data.summary.map(r=>r.sessions))].sort((a,b)=>a-b);
+let n=levels.at(-1),round=1;
+const f=(v,d=1)=>v.toFixed(d);
+const cells=values=>"<tr>"+values.map(x=>"<td>"+x+"</td>").join("")+"</tr>";
+function tabs(id,values,current,change){
+  el(id).replaceChildren();
+  for(const value of values){
+    const b=document.createElement("button");
+    b.textContent=(id==="rounds"?"R":"")+value;
+    b.setAttribute("aria-pressed",String(current===value));
+    b.onclick=()=>{change(value);render()};
+    el(id).append(b);
+  }
+}
+function render(){
+  tabs("levels",levels,n,value=>n=value);
+  tabs("rounds",[1,2,3,4],round,value=>round=value);
+  const rows=data.summary.filter(r=>r.sessions===n);
+  const trials=data.trials.filter(r=>r.sessions===n);
+  const pair=data.comparisons.find(r=>r.sessions===n&&r.control==="native");
+  const [a,b,c,d]=rows;
+  const cards=[["M11 memory",f(a.mean_mib,0)+" MiB"],["Saved vs native",f(pair.saved_pct,2)+"%"],
+               ["M11 median p99",f(a.median_p99_ms)+" ms"],["Within +10% of native",pair.within_10pct_rounds+" / 4"]];
+  el("cards").innerHTML=cards.map(([key,v])=>"<article><small>"+key+"</small><strong>"+v+"</strong></article>").join("");
+  el("arms").innerHTML=rows.map(r=>cells([names[r.label],f(r.mean_mib),r===d?"—":f(100*(1-r.mean_mib/d.mean_mib),2)+"%",f(r.median_p99_ms)+" ms",f(r.pooled_p99_ms)+" ms",r.builds])).join("");
+  const limit=Math.ceil(1.05*Math.max(...trials.map(t=>t.p99_ms))/10)*10;
+  el("legend").innerHTML=colors.map((color,i)=>'<span><i style="background:'+color+'"></i>Round '+(i+1)+'</span>').join("")+"<span>Scale 0–"+limit+" ms</span>";
+  el("plot").innerHTML=rows.map(r=>{
+    const low=100*r.min_p99_ms/limit, high=100*r.max_p99_ms/limit, mid=100*r.median_p99_ms/limit;
+    const dots=trials.filter(t=>t.label===r.label).map(t=>'<i title="Round '+t.round+' · '+f(t.p99_ms,2)+' ms" style="background:'+colors[t.round-1]+';left:'+100*t.p99_ms/limit+'%;top:'+(20*t.round)+'%"></i>').join("");
+    return '<div class="track"><label>'+names[r.label]+'</label><div class="line"><span style="left:'+(low+high)/2+'%;width:'+(high-low)+'%"></span>'+dots+'<i class="mid" style="left:'+mid+'%"></i></div><b>'+f(r.median_p99_ms)+' ms</b></div>';
+  }).join("");
+  el("note").textContent="M11 used wide affinity for "+a.wide_builds+" of "+a.builds+" incremental builds. M10 used it for "+b.wide_builds+". M11 had a lower p99 than native in "+pair.faster_rounds+" of four matched rounds.";
+  const selected=trials.filter(r=>r.round===round);
+  el("order").textContent="Run order · "+selected.map(r=>names[r.label]).join(" → ");
+  el("host").innerHTML=rows.map(r=>{
+    const t=selected.find(x=>x.label===r.label);
+    return cells([names[r.label],f(t.p99_ms),t.wide_builds??"—",f(t.tail_run_ms),f(t.tail_queue_ms,2),f(t.tail_overlap),f(t.tail_win_busy_pct),f(t.tail_win_performance_pct)]);
+  }).join("");
+  el("detail").textContent=data.trials.length+" complete trials. "+data.failures.length+" failed block"+(data.failures.length===1?"":"s")+" excluded. "+data.meta.cpu+" · "+data.meta.kernel;
+}
+render();
+</script>
+</html>

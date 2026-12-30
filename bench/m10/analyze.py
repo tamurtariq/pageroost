@@ -74,7 +74,7 @@ def join(path, slot, boot, label):
     require(raw["boot_id"] == boot["guest"]["boot_id"], "stale profile")
     commands = [c for c in lines(path/f"{slot}.jsonl") if c["step"]["tool"] == "build"]
     rows = [decode(p, c) for p,c in zip(raw["builds"], [None, *commands], strict=True)]
-    if label in ("m9", "m10"):
+    if label in ("m9", "m10", "m11"):
         events = [e for e in lines(path/f"{slot}-policy.jsonl") if e.get("cpu")]
         for row, event in zip(rows, events, strict=True):
             cpu = event["cpu"]

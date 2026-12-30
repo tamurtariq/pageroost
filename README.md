@@ -1,8 +1,10 @@
 # PageRoost
 
-**M10 · Guest build profiling and cold-start isolation**
+**M11 · Host profiling and contention-aware scheduling**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M11 counterbalanced AC study](docs/m11.md) measured 9,216 incremental builds across 48 WSL2 fleets. M11 saved **6.03–7.39%** mean memory versus native reporting. At eight sessions the median trial p99 was **179.2 ms** for M11, 337.0 ms for M10, 101.3 ms for M8 and 128.6 ms for native. The new `--contention-aware` option reduced use of wide affinity. M8 had lower median p99 at all three sizes with almost identical memory use. M11 remains experimental.
 
 The [M10 WSL2 pilot](docs/m10.md) profiled **72 cold and 2,304 incremental builds** across 12 fleets. M10 saved **6.15–7.48%** of mean fleet memory versus native free-page reporting. Its p99 was lowest at four sessions and highest at eight, where all eight guests slowed together during one build. The new `--isolate-cold-start` option kept the first build out of CPU feedback in every M10 session. Placement widened again on almost all subsequent builds. Scheduling defaults remain unchanged.
 

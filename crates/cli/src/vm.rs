@@ -120,6 +120,13 @@ enum Action {
         /// Exclude the first successful build from adaptive CPU feedback.
         #[arg(long, env = "PAGEROOST_ISOLATE_COLD_START", requires = "adaptive_cpu")]
         isolate_cold_start: bool,
+        /// Use host scheduler contention instead of elapsed build time for placement.
+        #[arg(
+            long,
+            env = "PAGEROOST_CONTENTION_AWARE",
+            requires = "isolate_cold_start"
+        )]
+        contention_aware: bool,
         /// Adaptive balloon ceiling in MiB (128..1024, increments of 64).
         #[arg(long)]
         max_balloon_mib: Option<u64>,
@@ -422,6 +429,7 @@ fn boot(
                 pid,
                 placement.as_ref().context("missing initial placement")?,
                 config.isolate_cold_start,
+                config.contention_aware,
             )?);
     }
     println!(
@@ -429,6 +437,7 @@ fn boot(
         json!({"id":slot.name,"policy":format!("{policy:?}"),
             "adaptive_cpu": config.adaptive_cpu,
             "isolate_cold_start": config.isolate_cold_start,
+            "contention_aware": config.contention_aware,
             "persistent_vsock": config.persistent,
             "placement": placement,
             "adaptive":matches!(policy,Control::Adaptive|Control::Pulse).then(||json!({"max_balloon_mib":config.limits.cap_mib(),"idle_ms":config.limits.idle_ms()})),
@@ -600,6 +609,7 @@ pub fn run() -> Result<()> {
             allow_siblings,
             adaptive_cpu,
             isolate_cold_start,
+            contention_aware,
             max_balloon_mib,
             idle_ms,
         } => {
@@ -624,6 +634,7 @@ pub fn run() -> Result<()> {
             );
             config.adaptive_cpu = adaptive_cpu;
             config.isolate_cold_start = isolate_cold_start;
+            config.contention_aware = contention_aware;
             session(
                 &cache,
                 true,

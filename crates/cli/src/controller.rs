@@ -51,6 +51,7 @@ pub struct Config {
     pub allow_siblings: bool,
     pub adaptive_cpu: bool,
     pub isolate_cold_start: bool,
+    pub contention_aware: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -77,6 +78,7 @@ impl Config {
             allow_siblings: false,
             adaptive_cpu: false,
             isolate_cold_start: false,
+            contention_aware: false,
         })
     }
 }
