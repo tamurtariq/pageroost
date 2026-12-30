@@ -1,5 +1,7 @@
 /target/
 /runs/
+/result
+/result-*
 *.pyc
 __pycache__/
 .env

@@ -1,0 +1,19 @@
+# Load on Docker hosts with AppArmor. Only the v0.1.1 m1 jail is used.
+profile pageroost-m19 flags=(attach_disconnected,mediate_deleted) {
+  file,
+  capability,
+  network unix,
+  signal,
+  ptrace (read,readby) peer=pageroost-m19,
+
+  # The jailer creates a private mount namespace before these operations.
+  mount options=(rslave) -> /,
+  mount options=(bind) /srv/pageroost-m1/firecracker/m1/root/ -> /srv/pageroost-m1/firecracker/m1/root/,
+  pivot_root /srv/pageroost-m1/firecracker/m1/root/,
+  umount /old_root/,
+
+  deny /proc/sys/** wklx,
+  deny /proc/{sysrq-trigger,kcore,keys,mem} rwklx,
+  deny /sys/** wklx,
+  deny /workspace/** wklx,
+}

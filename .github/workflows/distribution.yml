@@ -17,7 +17,10 @@ jobs:
           persist-credentials: false
       - run: ls -l /dev/kvm && docker version
       - run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t pageroost:qa .
+      - run: sudo apparmor_parser -a docker/pageroost.apparmor
       - run: bash scripts/check-container.sh pageroost:qa
+      - if: failure()
+        run: sudo journalctl -k --grep='apparmor="DENIED".*pageroost' --no-pager -n 10
 
   crates:
     runs-on: ubuntu-24.04
@@ -36,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
-      - run: nix flake lock && cat flake.lock
       - run: nix flake check --no-update-lock-file -L
       - run: |
           nix build --no-update-lock-file -L
