@@ -9,6 +9,8 @@ PageRoost studies memory use in stateful coding sessions on one Linux/KVM server
 Start from a trusted checkout on x86-64 Ubuntu with KVM and systemd. WSL2 requires nested virtualization. Read the [setup and session guide](docs/m14.md) for dependencies, permissions and troubleshooting. Run these commands as your normal user. The launcher calls sudo for host operations.
 
 ```bash
+git clone https://github.com/tamurtariq/pageroost.git
+cd pageroost
 ./pageroost init
 ./pageroost doctor
 ./pageroost create demo --workspace ./examples/vector
