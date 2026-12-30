@@ -9,7 +9,7 @@ archive=linux-$version.tar.xz
 digest=392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
 mkdir -p "$cache"
 cd "$cache"
-if ! echo "$digest  $archive" | sha256sum -c --status; then
+if [[ ! -f "$archive" ]] || ! echo "$digest  $archive" | sha256sum -c --status; then
     curl -fsSL --retry 3 "https://cdn.kernel.org/pub/linux/kernel/v6.x/$archive" -o "$archive.part"
     echo "$digest  $archive.part" | sha256sum -c -
     mv "$archive.part" "$archive"

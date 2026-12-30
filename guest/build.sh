@@ -7,22 +7,27 @@ mkdir -p "$image"
 if [[ ${1:-} != --root-only ]]; then
     bash guest/kernel/build.sh
 fi
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-features=()
-if [[ ${PAGEROOST_M10:-0} == 1 ]]; then features=(--features profile-builds); fi
-cargo build --locked --release --target x86_64-unknown-linux-musl -p pr-init --bins "${features[@]}"
+if [[ ${1:-} == --packaged ]]; then
+    tools="$PWD/libexec"
+else
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+    features=()
+    if [[ ${PAGEROOST_M10:-0} == 1 ]]; then features=(--features profile-builds); fi
+    cargo build --locked --release --target x86_64-unknown-linux-musl -p pr-init --bins "${features[@]}"
+    tools="${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release"
+fi
 root=$(mktemp -d "$cache/root.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{sbin,dev,etc,proc,sys,run,work}
 chmod 755 "$root"
-install -m755 "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/pr-init" "$root/sbin/pr-init"
+install -m755 "$tools/pr-init" "$root/sbin/pr-init"
 strip "$root/sbin/pr-init"
 sha256sum "$root/sbin/pr-init" | cut -d' ' -f1 > "$root/etc/pageroost-id"
 cp "$root/etc/pageroost-id" "$image/image-id"
 size=16M
 if [[ ${PAGEROOST_CODING:-0} == 1 ]]; then
     size=352M
-    install -m755 "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/pr-tool" "$root/sbin/pr-tool"
+    install -m755 "$tools/pr-tool" "$root/sbin/pr-tool"
     strip "$root/sbin/pr-tool"
     bash bench/fixtures/m2/bundle.sh "$root" "$image"
     if [[ ${PAGEROOST_WORKSPACES:-0} == 1 ]]; then

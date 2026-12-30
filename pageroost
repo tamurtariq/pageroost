@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Source checkout launcher. Build as the caller, elevate only the host CLI.
+# Build as the caller, elevate only the host CLI.
 set -euo pipefail
 checkout=$(dirname "$(realpath "$0")")
 cache="$HOME/.cache/pageroost/v0.1"
 export CARGO_TARGET_DIR="$cache/target"
 bin="$CARGO_TARGET_DIR/release/pageroost"
+packaged=false
+if [[ -f "$checkout/PACKAGE.sha256" ]]; then
+    packaged=true
+    bin="$checkout/libexec/pageroost"
+    cache="$HOME/.cache/pageroost/v0.1.0"
+fi
 
 prerequisites() {
     if [[ $(uname -sm) != 'Linux x86_64' ]]; then
@@ -13,19 +19,22 @@ prerequisites() {
     fi
     # An earlier WSL setup may have a private rustup install outside PATH.
     local previous="$HOME/.cache/pageroost-m0"
-    if ! command -v rustup >/dev/null && [[ -x "$previous/cargo/bin/rustup" && -d "$previous/rust-gnu" ]]; then
+    if ! $packaged && ! command -v rustup >/dev/null && [[ -x "$previous/cargo/bin/rustup" && -d "$previous/rust-gnu" ]]; then
         export CARGO_HOME="${CARGO_HOME:-$previous/cargo}"
         export RUSTUP_HOME="${RUSTUP_HOME:-$previous/rust-gnu}"
         export PATH="$CARGO_HOME/bin:$PATH"
     fi
     local missing=() tool
-    for tool in rustup cargo gcc make as ld curl tar xz bc bison flex python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib; do
+    local tools=(gcc make as ld strip objcopy curl tar xz bc bison flex python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib)
+    if ! $packaged; then tools+=(rustup cargo); fi
+    for tool in "${tools[@]}"; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
     [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
     [[ -f /usr/include/stdio.h ]] || missing+=(libc6-dev)
+    [[ -f /usr/include/linux/version.h ]] || missing+=(linux-libc-dev)
     if (( ${#missing[@]} )); then
-        echo "Missing tools: ${missing[*]}. See docs/m14.md for Ubuntu prerequisites." >&2
+        echo "Missing tools: ${missing[*]}. See docs/install.md for Ubuntu prerequisites." >&2
         exit 1
     fi
 }
@@ -35,20 +44,28 @@ case ${1:-help} in
         [[ $# == 1 && $EUID != 0 ]] || { echo 'Run ./pageroost init as your normal user, without arguments.' >&2; exit 2; }
         cd "$checkout"
         prerequisites
-        mkdir -p "$cache"
+        mkdir -p -m 700 "$cache"
         exec 9>"$cache/init.lock"
         flock -n 9 || { echo 'Another init is running.' >&2; exit 1; }
-        if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
-            rustup target add x86_64-unknown-linux-musl
+        if $packaged; then
+            sha256sum --check --quiet PACKAGE.sha256
+            export PAGEROOST_CACHE="$cache" PAGEROOST_CODING=1 PAGEROOST_M3=1
+            export PAGEROOST_M10=1 PAGEROOST_WORKSPACES=1
+            bash scripts/firecracker.sh
+            bash guest/build.sh --packaged
+        else
+            if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
+                rustup target add x86_64-unknown-linux-musl
+            fi
+            PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
         fi
-        PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
-        echo 'Setup complete. Run ./pageroost doctor, then ./pageroost create dev-01.'
+        echo "Setup complete. Run $0 doctor, then $0 create dev-01."
         exit 0
         ;;
     help|-h|--help)
         if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
-        echo 'PageRoost developer preview · trusted local coding sessions'
-        echo '  ./pageroost init             Build the guest and CLI as a normal user'
+        echo 'PageRoost v0.1.0 developer preview · trusted local coding sessions'
+        echo '  ./pageroost init             Prepare the guest as a normal user'
         echo '  ./pageroost doctor           Check KVM, systemd and the image'
         echo '  ./pageroost create dev-01    Start a named background session'
         echo '  ./pageroost create app --workspace ./examples/vector'
@@ -66,7 +83,7 @@ case ${1:-help} in
         ;;
 esac
 
-if [[ $1 == doctor && ! -x $bin && $EUID != 0 ]]; then
+if ! $packaged && [[ $1 == doctor && ! -x $bin && $EUID != 0 ]]; then
     cd "$checkout"
     prerequisites
     cargo build --locked --release -p pageroost

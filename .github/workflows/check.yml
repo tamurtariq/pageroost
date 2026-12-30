@@ -17,9 +17,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bash -n pageroost
+          bash -n install.sh
+          bash -n guest/build.sh
+          bash -n guest/kernel/build.sh
+          bash -n scripts/firecracker.sh
+          python -m py_compile scripts/package.py
           ./pageroost --help
           bash -n guest/c-toolchain.sh
           python -m unittest discover -s tests/m15
+          python -m unittest discover -s tests/m17
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

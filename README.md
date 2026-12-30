@@ -1,33 +1,31 @@
 # PageRoost
 
-**M16 · Session recovery and resource limits for the v0.1 developer preview**
+**v0.1.0 developer preview** · [Download](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.0) · [Installation](docs/install.md) · [Release notes](docs/release-v0.1.0.md) · [MIT license](LICENSE)
 
-PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+PageRoost runs your C project in a local Firecracker microVM. Import a directory, compile it and run its tests. The session keeps build outputs between commands and discards its private disk when you destroy it. A Rust PID 1 runs bounded tools over virtio-vsock.
 
 ## Try a local coding session
 
-Start from a trusted checkout on x86-64 Ubuntu with KVM and systemd. WSL2 requires nested virtualization. Read the [setup and session guide](docs/m14.md) for dependencies, permissions and troubleshooting. Run these commands as your normal user. The launcher calls sudo for host operations.
+Use x86-64 Ubuntu with KVM, systemd and sudo. WSL2 requires nested virtualization. Follow the [install guide](docs/install.md) to verify the Linux archive and run `bash install.sh` as a normal user. The package includes prebuilt Rust tools and builds the guest locally. First setup needs internet access and a C toolchain.
 
 ```bash
-git clone https://github.com/tamurtariq/pageroost.git
-cd pageroost
-./pageroost init
-./pageroost doctor
-./pageroost create demo --workspace ./examples/vector
-./pageroost build demo
-./pageroost test demo
-./pageroost stats demo
-./pageroost list
-./pageroost destroy demo
+export PATH="$HOME/.local/bin:$PATH"
+pageroost doctor
+pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.0/examples/vector"
+pageroost build demo
+pageroost test demo
+pageroost stats demo
+pageroost list
+pageroost destroy demo
 ```
 
-Expect `PASS vector length`. Substitute your own project directory for `./examples/vector`. With a Makefile, PageRoost runs the default target and `make test` inside the guest. Without one, it compiles the top-level C files together and runs the resulting program. See [workspace limits and examples](docs/m15.md).
+Expect `PASS vector length`. Substitute your own project directory for the example path. With a Makefile, PageRoost runs the default target and `make test` inside the guest. Without one, it compiles the top-level C files together and runs the resulting program. See [workspace limits and examples](docs/m15.md). If you [build from source](docs/install.md#build-from-source-instead), use `./pageroost` and `./examples/vector` from the checkout.
 
 Use **trusted projects only**. Recipes execute in the guest. Import takes a one-time copy, so changes stay in the guest until destroy discards the writable disk. Native free-page reporting is the default. Omit `--workspace` for the [bundled coding exercise](docs/m14.md).
 
 ## Recover after a crash
 
-Use `./pageroost list` to check the slot. For an abandoned M16 session, inspect it with `./pageroost recover demo`. If you accept losing its private disk, `./pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
+Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
 
 ## Research milestones
 
@@ -118,7 +116,7 @@ See the [M0 runbook](docs/m0.md) for host requirements, diagnostics, and replay 
 
 M2 through M4 tested pairs of VMs. M5 supports up to eight concurrent sessions in a single fleet. The full capacity protocol requires a dedicated reference machine.
 
-## Release decision
+## Original research goals
 
 1. **Build the measurement path first.** Compare untouched allocation behavior (A) with native free-page reporting (B) on the same upstream Firecracker binary. Validate the idle signal using a deterministic, offline replay.
 2. **Test the controller.** Add bounded balloon inflation during declared waits (C). Compare it with B and with a timer-only policy (D). Keep the same guest alive through all transitions.

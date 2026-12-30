@@ -4,6 +4,7 @@ members = ["crates/bench", "crates/protocol", "crates/guest", "crates/cli", "cra
 
 [workspace.package]
 version = "0.1.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.95"
 publish = false

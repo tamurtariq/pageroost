@@ -5,7 +5,7 @@ mkdir -p "$cache/bin"
 cd "$cache"
 version=v1.19.0
 digest=400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a
-if ! echo "$digest  fc.tgz" | sha256sum -c --status; then
+if [[ ! -f fc.tgz ]] || ! echo "$digest  fc.tgz" | sha256sum -c --status; then
     curl -fsSL --retry 3 "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-x86_64.tgz" -o fc.tgz
 fi
 echo "$digest  fc.tgz" | sha256sum -c -
