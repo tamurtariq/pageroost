@@ -1,0 +1,10 @@
+sessions,control,saved_mib,saved_pct,lower_memory_rounds,faster_rounds,within_10pct_rounds,median_paired_p99_delta_pct,rounds,balanced
+4,m12,-0.4529,-0.0132,1,2,3,0.0733,4,True
+4,m8,-6.6359,-0.1943,0,1,1,43.807,4,True
+4,native,219.3057,6.0217,4,1,1,40.1565,4,True
+6,m12,2.3957,0.0433,2,0,1,83.0438,4,True
+6,m8,-4.2217,-0.0764,2,2,2,0.6569,4,True
+6,native,441.0803,7.3877,4,1,2,19.9323,4,True
+8,m12,7.3162,0.1073,3,3,3,-18.343,4,True
+8,m8,6.8491,0.1004,3,3,3,-34.903,4,True
+8,native,442.0385,6.0936,4,1,2,64.6677,4,True

@@ -1,0 +1,5 @@
+block,error,failed_arm,admission_timeouts,max_hold_ms,excluded_p99
+n6-r1-a1,"RuntimeError(""{'boot_id': '246dd17e-eb7f-473d-8060-1b271a8473cf', 'id': 5, 'state': 'timeout', 'exit': None, 'signal': 9, 'stdout': '', 'stderr': '', 'truncated': False, 'elapsed_us': 10009878, 'active': None, 'waiting': None, 'latest': 5}"")",m13,0,3246.7097,m12 160.57 ms / m8 263.01 ms
+n6-r2-a1,"RuntimeError(""{'boot_id': '61412697-7900-475e-8247-950b29e9bd49', 'id': 5, 'state': 'timeout', 'exit': None, 'signal': 9, 'stdout': '', 'stderr': '', 'truncated': False, 'elapsed_us': 10001566, 'active': None, 'waiting': None, 'latest': 5}"")",m13,0,417.9878,m8 397.26 ms / native 186.27 ms / m12 214.23 ms
+n8-r1-a1,RuntimeError('missed observation slot'),m13,0,739.1738,m8 63.75 ms / native 206.93 ms / m12 217.64 ms
+n8-r2-a1,RuntimeError('AC power lost'),power,0,325.3878,native 240.01 ms / m13 225.70 ms

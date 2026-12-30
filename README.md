@@ -31,7 +31,7 @@ Use `./pageroost list` to check the slot. For an abandoned M16 session, inspect 
 
 ## Research milestones
 
-[M13](docs/m13.md) adds opt-in `--adaptive-admission` to M12's build gate. Each supervisor estimates contention from recent guest builds and can borrow extra permits after sustained queueing. A four-guest WSL2 check exercised the fourth permit in all five synchronized bursts. The AC comparison against M12, M8 and native reporting is pending.
+**v0.1 keeps native free-page reporting, unrestricted CPU placement and no build gate by default.** The [M13 AC comparison](docs/m13.md) covered 48 WSL2 fleets and 9,216 timed builds. M13 saved 6.02–7.39% mean memory versus native, with less than 0.2% difference from either M12 or M8. Its p99 stayed within 10% of native or faster in five of twelve rounds. All four policies ran eight sessions, but none met the fixed density budget in every round at any tested size. Adaptive admission remains opt-in.
 
 The [M12 AC study](docs/m12.md) compared 40 WSL2 fleets and 7,168 incremental builds. M12 kept at most three builds in flight and saved **5.95–7.44%** mean memory versus native reporting. M8's static sibling masks alone had lower median p99 at all three sizes. Four and six sessions completed four counterbalanced rounds each. Eight sessions has two matched rounds after AC interruptions. The new `--limit-builds` flag remains opt-in.
 
