@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from m13 import run
-from m13.analyze import replay, relaxation
+from m13.analyze import BUDGET, qualification, replay, relaxation
 
 MS = 1_000_000
 
@@ -34,6 +34,21 @@ def fixture():
 
 
 class Adaptive(unittest.TestCase):
+    def test_density_requires_all_rounds_and_uses_unrounded_threshold(self):
+        rows = [dict(round=i, p99_ms=BUDGET) for i in run.ROUNDS]
+        native = {r["round"]: 60 for r in rows}
+        self.assertTrue(qualification(rows, native)["density_qualified"])
+        self.assertFalse(qualification(rows[:2], native)["density_qualified"])
+        rows[0]["p99_ms"] += .00001
+        result = qualification(rows, native)
+        self.assertEqual(result["density_passes"], 3)
+        self.assertFalse(result["density_qualified"])
+        self.assertEqual(result["within_native_10pct"], 4)
+
+    def test_relative_target_uses_matched_rounds(self):
+        rows = [dict(round=2, p99_ms=110), dict(round=1, p99_ms=56)]
+        self.assertEqual(qualification(rows, {1:50, 2:100})["within_native_10pct"], 1)
+
     def test_estimator_is_boot_local_and_decays_without_peers(self):
         events, rows = fixture()
         replay(events, rows[::-1])

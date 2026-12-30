@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from m11 import analyze as prior
+from m9.analyze import BUDGET
 from m11.analyze import counters, lines, load, metrics, power, require, write_csv
 from m12.analyze import admission_metrics, available_rounds, failed_attempt, verify
 from m13.run import (ELASTIC, ADMISSION, ARMS, BENCH, CYCLES, LEVELS, LIMITS, ROUNDS, SEEDS, SOURCES,
@@ -77,6 +78,15 @@ def relaxation(rows):
                 mean_cost_ms=mean(r["cost_ms"] for r in rows))
 
 
+def qualification(rows, native):
+    """Score verified trials after aggregate() has checked their round IDs."""
+    passes = sum(r["p99_ms"] <= BUDGET for r in rows)
+    return dict(density_budget_ms=BUDGET, density_passes=passes,
+                density_qualified=passes == len(ROUNDS),
+                within_native_10pct=sum(r["p99_ms"] <= 1.10 * native[r["round"]]
+                                        for r in rows))
+
+
 def trial(folder,spec,n,meta,image,seen,trace):
     gated = spec["label"] in ("m12", "m13")
     adaptive = spec["label"] == "m13"
@@ -104,11 +114,13 @@ def read(root, levels, partial=False):
                 row, batch = trial(folder,spec,n,meta,image,seen,trace)
                 local.append(row)
                 records.extend(batch)
+        native = {r["round"]: r["p99_ms"] for r in local if r["label"] == "native"}
         for label in ARMS:
             rows = [r for r in local if r["label"]==label]
             batch = [r for r in records if r["label"]==label]
             item = prior.aggregate(n,label,rows,batch,rounds=rounds)
             item.update(rounds=len(rounds),balanced=rounds==ROUNDS)
+            item.update(qualification(rows, native))
             item["peak_dispatched"] = max(r["peak_dispatched"] for r in rows)
             warm = [r for r in batch if not r["cold"]]
             if label in ("m12", "m13"):
