@@ -11,6 +11,7 @@ check:
     python3 -m unittest discover -s bench/m9
     python3 -m unittest discover -s bench/m10
     python3 -m unittest discover -s bench/m11
+    python3 -m unittest discover -s bench/m12
     cargo test --locked -p pr-init --features profile-builds
 
 m10-guest:

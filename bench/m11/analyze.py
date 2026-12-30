@@ -145,9 +145,10 @@ def profile(builds):
     return summary
 
 
-def trial(folder, spec, n, meta, image, seen, trace):
+def trial(folder, spec, n, meta, image, seen, trace, *, static_candidate=False):
     path, label = folder/spec["name"], spec["label"]
-    row, _ = inspect(path, n, meta["seed"], ARMS[label], CYCLES[str(n)], seen)
+    arm = ARMS["m8"] if static_candidate else ARMS[label]
+    row, _ = inspect(path, n, meta["seed"], arm, CYCLES[str(n)], seen)
     boots, samples = load(path/"boots.json"), lines(path/"samples.jsonl")
     row.update(**spec, **audit(path,label,image), **windows(samples,trace))
     for b in boots.values():
@@ -158,8 +159,12 @@ def trial(folder, spec, n, meta, image, seen, trace):
         row.update(adaptive(path,meta["topology"],boots,samples,isolate=True,
                             classify=classify if label=="m11" else None))
     else:
-        require(all("adaptive_cpu" not in b for b in boots.values()), "unexpected control")
-        row.update(scheduling(meta["topology"],label,boots,samples,siblings=label=="m8"))
+        if static_candidate:
+            require(all(b["adaptive_cpu"] is False for b in boots.values()), "unexpected adaptive mode")
+        else:
+            require(all("adaptive_cpu" not in b for b in boots.values()), "unexpected control")
+        mode = "m8" if static_candidate else label
+        row.update(scheduling(meta["topology"],mode,boots,samples,siblings=mode=="m8"))
     records = [dict(sessions=n,label=label,round=spec["round"],**r) for slot,b in boots.items()
                for r in host_rows(path,slot,b,label,samples[0]["vms"][slot]["vcpu"],trace)]
     require(len(records) == n+row["builds"], "incomplete host profiles")
@@ -167,8 +172,8 @@ def trial(folder, spec, n, meta, image, seen, trace):
     return row,records
 
 
-def block(root,n,number,failures):
-    expected = plan(n,number)
+def block(root,n,number,failures, *, design=plan):
+    expected = design(n,number)
     prefix = f"n{n}-r{number}-a"
     attempts = [p for p in root.glob(prefix+"*") if p.is_dir()]
     for i in range(1,len(attempts)+1):
@@ -185,9 +190,10 @@ def block(root,n,number,failures):
     raise ValueError(f"no complete block at {n} sessions, round {number}")
 
 
-def aggregate(n, label, rows, builds):
-    require(sorted(r["round"] for r in rows)==list(ROUNDS) and
-            sorted(r["position"] for r in rows)==list(ROUNDS), "unbalanced rounds")
+def aggregate(n, label, rows, builds, *, rounds=ROUNDS):
+    positions = {r["position"] for r in rows}
+    require(sorted(r["round"] for r in rows)==list(rounds) and
+            len(positions)==len(rounds) and positions.issubset(ROUNDS), "unbalanced rounds")
     times = [r["latency_ms"] for r in builds if not r["cold"]]
     require(len(times)==sum(r["builds"] for r in rows), "incomplete latency pool")
     p99 = [r["p99_ms"] for r in rows]
@@ -204,12 +210,12 @@ def aggregate(n, label, rows, builds):
     return result
 
 
-def compare(n, control, trials):
+def compare(n, control, trials, *, candidate="m11", rounds=ROUNDS):
     def arm(label):
         rows = sorted((r for r in trials if r["label"]==label),key=lambda r:r["round"])
-        require([r["round"] for r in rows] == list(ROUNDS),"incomplete pairs")
+        require([r["round"] for r in rows] == list(rounds),"incomplete pairs")
         return rows
-    a,b = arm("m11"),arm(control)
+    a,b = arm(candidate),arm(control)
     require(all(x["builds"]==y["builds"] for x,y in zip(a,b)), "unequal builds")
     x,y = (mean(r["mean_mib"] for r in rows) for rows in (a,b))
     return dict(sessions=n,control=control,saved_mib=y-x,saved_pct=100*(1-x/y),

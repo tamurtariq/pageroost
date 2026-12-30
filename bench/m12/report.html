@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PageRoost • M12 on AC</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#143436;background:#f4f6f2;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:44px 24px}
+header,nav,.row,.key{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+nav,.key{justify-content:flex-start;gap:6px}
+h1{font:normal clamp(36px,5vw,60px)/1.08 Georgia,serif;margin:30px 0 12px;letter-spacing:-.04em}
+h2{font-size:21px;letter-spacing:-.03em;margin:0 0 8px}
+small,th{font:600 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.05em}
+p,small,footer{color:#496362}p{margin:8px 0 14px;max-width:82ch}
+section,footer{border-top:1px solid #becfc6;margin-top:26px;padding-top:22px}
+button{font:inherit;font-size:14px;padding:7px 15px;background:none;border:1px solid #acbcb4;border-radius:6px;cursor:pointer;color:inherit}
+button[aria-pressed=true]{background:#145950;border-color:#145950;color:white}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px;margin:20px 0}
+article{padding:16px;background:white;border:1px solid #d9e3de;border-radius:9px}
+strong{font-size:32px;letter-spacing:-.04em;display:block}
+.scroll{overflow-x:auto}table{border-collapse:collapse;white-space:nowrap;width:100%}td,th{text-align:right;padding:12px 10px;border-bottom:1px solid #d9e3de}
+td:first-child,th:first-child{text-align:left}tbody tr:first-child{background:#dfede7;font-weight:600}
+.key{font-size:13px;gap:18px;margin:12px 0}.key i{display:inline-block;width:11px;height:11px;margin-right:6px}
+.track{display:grid;grid-template-columns:62px 1fr 90px;gap:14px;align-items:center;font-size:15px;margin:18px 0}
+.track b{text-align:right}.line{position:relative;height:30px;background:#e6ebe6;border-radius:5px}
+.line i,.line span{position:absolute;top:50%;transform:translate(-50%,-50%);display:block}
+.line span{height:4px;background:#859d97}
+.line i{width:12px;height:12px;border-radius:50%;border:1px solid white}
+.line i.mid{height:28px;width:3px;background:#092f2d;border:none;border-radius:1px}
+#note{padding:13px;background:#e0ede7;max-width:none}a{color:#135e55}footer{font-size:14px}
+@media(max-width:540px){main{padding:24px 12px}.track{grid-template-columns:54px 1fr 70px;font-size:13px;gap:8px}.cards{grid-template-columns:repeat(2,1fr);gap:6px}article{padding:10px}strong{font-size:24px}}
+</style>
+<main>
+<header><small>PageRoost &nbsp; / &nbsp; M12</small><small>WSL2 · AC verified · <span id="cap"></span></small></header>
+<h1>Do staggered builds finish sooner?</h1>
+<p>M12 permits three concurrent builds. Scheduled latency includes time waiting for admission and up to 8 ms of intentional staggering.</p>
+<p id="failures"></p>
+<section>
+<div class="row"><h2>Concurrent sessions</h2><nav id="levels" aria-label="Concurrent sessions"></nav></div>
+<strong id="design" style="font-size:18px;letter-spacing:0;margin:8px 0"></strong>
+<div id="cards" class="cards" aria-live="polite"></div>
+<div class="scroll"><table><thead><tr><th>Supervisor</th><th>Mean MiB</th><th>Saved vs native</th><th>Median p99</th><th>Pooled p99</th><th>Builds</th></tr></thead><tbody id="arms"></tbody></table></div>
+</section>
+<section>
+<h2>How much did the rounds vary?</h2>
+<p>Dots show the scheduled build p99 in each round. The vertical marker shows the median of the trial p99s. Pooled p99 uses all builds together.</p>
+<div class="key" id="legend"></div>
+<div id="plot"></div>
+<p id="note"></p>
+</section>
+<section>
+<div class="row"><h2>Concurrency and admission</h2><nav id="rounds" aria-label="Round"></nav></div>
+<p id="order"></p>
+<div class="scroll"><table><thead><tr><th>Supervisor</th><th>p99 ms</th><th>Peak builds</th><th>Staggered</th><th>At capacity</th><th>Gate p99 ms</th><th>vCPU run ms</th><th>Win busy %</th></tr></thead><tbody id="host"></tbody></table></div>
+<p>Peak counts overlapping dispatched builds. A request can encounter both deliberate staggering and a full gate. Gate p99 includes both delays. The last two columns average over builds at or above each trial's p99. Windows readings cover the whole machine in roughly 0.5 s intervals.</p>
+</section>
+<footer><p id="detail"></p>
+<a href="trials.csv">Trial metrics</a> · <a href="comparisons.csv">Matched differences</a> · <a href="builds.csv">Build profiles</a> · <a href="summary.json">Run evidence</a>
+</footer>
+</main>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const names={m12:"M12",m11:"M11",m8:"M8",native:"Native"};
+const colors=["#136e63","#cf7639","#4b74ad","#8e538f"];
+const levels=[...new Set(data.summary.map(r=>r.sessions))].sort((a,b)=>a-b);
+let n=levels.at(-1),round=1;
+const f=(v,d=1)=>v.toFixed(d);
+const cells=values=>"<tr>"+values.map(x=>"<td>"+x+"</td>").join("")+"</tr>";
+function tabs(id,values,current,change){
+  el(id).replaceChildren();
+  for(const value of values){
+    const b=document.createElement("button");
+    b.textContent=(id==="rounds"?"R":"")+value;
+    b.setAttribute("aria-pressed",String(current===value));
+    b.onclick=()=>{change(value);render()};
+    el(id).append(b);
+  }
+}
+function render(){
+  const failed=data.failures.filter(r=>r.block.startsWith("n"+n+"-"));
+  el("failures").textContent=failed.length?"Excluded attempts at this size · "+failed.map(r=>r.block+" ("+(names[r.failed_arm]??"AC lost")+", "+r.admission_timeouts+" admission timeouts)").join(" · ")+". The tables show completed blocks only.":"";
+  tabs("levels",levels,n,value=>n=value);
+  const ids=data.trials.filter(t=>t.sessions===n&&t.label==="m12").map(t=>t.round);
+  if(!ids.includes(round))round=1;
+  tabs("rounds",ids,round,value=>round=value);
+  el("design").textContent=ids.length===4?"Four counterbalanced rounds":"Preliminary · "+ids.length+" of four rounds · order not fully balanced";
+  el("cap").textContent=data.meta.limit_mib[n]/1024+" GiB fleet limit";
+  const rows=data.summary.filter(r=>r.sessions===n);
+  const trials=data.trials.filter(r=>r.sessions===n);
+  const pair=data.comparisons.find(r=>r.sessions===n&&r.control==="native");
+  const [a,b,c,d]=rows;
+  const cards=[["M12 memory",f(a.mean_mib,0)+" MiB"],["Saved vs native",f(pair.saved_pct,2)+"%"],
+               ["M12 median p99",f(a.median_p99_ms)+" ms"],["Within +10% of native",pair.within_10pct_rounds+" / "+ids.length]];
+  el("cards").innerHTML=cards.map(([key,v])=>"<article><small>"+key+"</small><strong>"+v+"</strong></article>").join("");
+  el("arms").innerHTML=rows.map(r=>cells([names[r.label],f(r.mean_mib),r===d?"—":f(100*(1-r.mean_mib/d.mean_mib),2)+"%",f(r.median_p99_ms)+" ms",f(r.pooled_p99_ms)+" ms",r.builds])).join("");
+  const min=Math.floor(Math.min(...trials.map(t=>t.p99_ms))*.8);
+  const limit=Math.ceil(1.08*Math.max(...trials.map(t=>t.p99_ms))/10)*10;
+  const log=limit>5*min && min>0;
+  const pos=t=>100*(log?Math.log(t/min)/Math.log(limit/min):t/limit);
+  el("legend").innerHTML=colors.slice(0,ids.length).map((color,i)=>'<span><i style="background:'+color+'"></i>Round '+(i+1)+'</span>').join("")+"<span>"+(log?"Log scale "+min:"Scale 0")+"–"+limit+" ms</span>";
+  el("plot").innerHTML=rows.map(r=>{
+    const low=pos(r.min_p99_ms), high=pos(r.max_p99_ms), mid=pos(r.median_p99_ms);
+    const dots=trials.filter(t=>t.label===r.label).map(t=>'<i title="Round '+t.round+' · '+f(t.p99_ms,2)+' ms" style="background:'+colors[t.round-1]+';left:'+pos(t.p99_ms)+'%;top:'+(20*t.round)+'%"></i>').join("");
+    return '<div class="track"><label>'+names[r.label]+'</label><div class="line"><span style="left:'+(low+high)/2+'%;width:'+(high-low)+'%"></span>'+dots+'<i class="mid" style="left:'+mid+'%"></i></div><b>'+f(r.median_p99_ms)+' ms</b></div>';
+  }).join("");
+  el("note").textContent="M12 staggered "+a.staggered+" of "+a.builds+" incremental builds. "+a.capacity_waits+" found all three permits occupied. Peak concurrency was "+a.peak_dispatched+" for M12 and "+c.peak_dispatched+" for M8. M12 had a lower p99 than native in "+pair.faster_rounds+" of "+ids.length+" matched rounds.";
+  const selected=trials.filter(r=>r.round===round);
+  el("order").textContent="Run order · "+selected.map(r=>names[r.label]).join(" → ");
+  el("host").innerHTML=rows.map(r=>{
+    const t=selected.find(x=>x.label===r.label);
+    return cells([names[r.label],f(t.p99_ms),t.peak_dispatched,t.staggered??"—",t.capacity_waits??"—",t.p99_admit_ms==null?"—":f(t.p99_admit_ms,2),f(t.tail_run_ms),f(t.tail_win_busy_pct)]);
+  }).join("");
+  el("detail").textContent=data.trials.length+" complete trials. "+data.failures.length+" failed block"+(data.failures.length===1?"":"s")+" excluded. "+data.meta.cpu+" · "+data.meta.kernel;
+}
+render();
+</script>
+</html>

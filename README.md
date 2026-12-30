@@ -1,8 +1,10 @@
 # PageRoost
 
-**M11 · Host profiling and contention-aware scheduling**
+**M12 · Concurrent build limits and bounded staggering**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+The [M12 AC study](docs/m12.md) compared 40 WSL2 fleets and 7,168 incremental builds. M12 kept at most three builds in flight and saved **5.95–7.44%** mean memory versus native reporting. M8's static sibling masks alone had lower median p99 at all three sizes. Four and six sessions completed four counterbalanced rounds each. Eight sessions has two matched rounds after AC interruptions. The new `--limit-builds` flag remains opt-in.
 
 The [M11 counterbalanced AC study](docs/m11.md) measured 9,216 incremental builds across 48 WSL2 fleets. M11 saved **6.03–7.39%** mean memory versus native reporting. At eight sessions the median trial p99 was **179.2 ms** for M11, 337.0 ms for M10, 101.3 ms for M8 and 128.6 ms for native. The new `--contention-aware` option reduced use of wide affinity. M8 had lower median p99 at all three sizes with almost identical memory use. M11 remains experimental.
 

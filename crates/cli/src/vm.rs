@@ -114,6 +114,9 @@ enum Action {
         /// Let the vCPU use any allowed SMT sibling of its selected core.
         #[arg(long, env = "PAGEROOST_ALLOW_SIBLINGS", requires = "spread_vcpus")]
         allow_siblings: bool,
+        /// Limit concurrent builds and stagger admissions across static sibling sessions.
+        #[arg(long, env = "PAGEROOST_LIMIT_BUILDS", requires = "allow_siblings")]
+        limit_builds: bool,
         /// Start on a core's SMT siblings and relax affinity under build pressure.
         #[arg(long, env = "PAGEROOST_ADAPTIVE_CPU", conflicts_with_all = ["spread_vcpus", "allow_siblings"])]
         adaptive_cpu: bool,
@@ -435,6 +438,7 @@ fn boot(
     println!(
         "{}",
         json!({"id":slot.name,"policy":format!("{policy:?}"),
+            "build_admission": config.limit_builds.then(crate::controller::admission::settings),
             "adaptive_cpu": config.adaptive_cpu,
             "isolate_cold_start": config.isolate_cold_start,
             "contention_aware": config.contention_aware,
@@ -607,6 +611,7 @@ pub fn run() -> Result<()> {
             persistent_vsock,
             spread_vcpus,
             allow_siblings,
+            limit_builds,
             adaptive_cpu,
             isolate_cold_start,
             contention_aware,
@@ -628,6 +633,11 @@ pub fn run() -> Result<()> {
             config.persistent = persistent_vsock;
             config.spread_vcpus = spread_vcpus;
             config.allow_siblings = allow_siblings;
+            ensure!(
+                !limit_builds || policy != Control::Off,
+                "build admission needs a supervisor policy"
+            );
+            config.limit_builds = limit_builds;
             ensure!(
                 !adaptive_cpu || policy != Control::Off,
                 "adaptive CPU placement needs a supervisor policy"

@@ -1,5 +1,6 @@
 //! One serialized writer per supervised VM. The root-only control socket sits
 //! outside the VMM jail. A disconnected client never causes a command retry.
+pub mod admission;
 use crate::transport::{self, Stats, patch, stats};
 use anyhow::{Context, Result, bail, ensure};
 use pr_policy::{Decision, Limits, Mode, POLL, PROBE, Policy, TICK, TOLERANCE, WAKE};
@@ -52,6 +53,7 @@ pub struct Config {
     pub adaptive_cpu: bool,
     pub isolate_cold_start: bool,
     pub contention_aware: bool,
+    pub limit_builds: bool,
 }
 impl Config {
     pub fn new(policy: Control, cap: Option<u64>, idle: Option<u64>) -> Result<Self> {
@@ -79,6 +81,7 @@ impl Config {
             adaptive_cpu: false,
             isolate_cold_start: false,
             contention_aware: false,
+            limit_builds: false,
         })
     }
 }
@@ -116,6 +119,7 @@ pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
 }
 
 pub struct Actor<'a> {
+    limit_builds: bool,
     pub cpu: Option<crate::placement::Adaptive>,
     channel: Option<transport::Session>,
     root: &'a Path,
@@ -156,6 +160,7 @@ impl<'a> Actor<'a> {
         let listener = UnixListener::bind(base.join("control.sock"))?;
         let log = File::create_new(base.join("policy.jsonl"))?;
         let mut actor = Self {
+            limit_builds: config.limit_builds,
             cpu: None,
             channel: config.persistent.then(transport::Session::default),
             root,
@@ -323,6 +328,26 @@ impl<'a> Actor<'a> {
                 "unsafe dispatch"
             );
         }
+        let permit = match msg.action {
+            Action::Exec {
+                id,
+                tool: pr_protocol::Tool::Build,
+                timeout_ms,
+                ..
+            } if self.limit_builds => {
+                let Some(permit) = admission::acquire(Path::new("/run"), timeout_ms)? else {
+                    self.record(json!({"event":"admission_timeout","action":msg.action,"received_ns":start}))?;
+                    return Ok(Outcome {
+                        boot_id: self.hello.boot_id.clone(),
+                        id,
+                        state: "busy".into(),
+                        ..Default::default()
+                    });
+                };
+                Some(permit)
+            }
+            _ => None,
+        };
         let cpu_before = match (&self.cpu, &msg.action) {
             (
                 Some(cpu),
@@ -349,6 +374,7 @@ impl<'a> Actor<'a> {
             )
         }
         .with_context(|| format!("forwarding {:?} to guest", msg.action))?;
+        let admission = permit.map(admission::Permit::finish);
         let cpu = match (&mut self.cpu, cpu_before) {
             (Some(cpu), Some(before)) if result.state == "exited" && result.exit == Some(0) => {
                 let start = ns();
@@ -366,7 +392,7 @@ impl<'a> Actor<'a> {
             _ => {}
         }
         self.record(json!({"event":"command","action":msg.action,"state":result.state,"session":self.generation(),
-            "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib,"cpu":cpu}))?;
+            "received_ns":start,"dispatch_ns":dispatch,"restored":restore,"actual":self.last.actual_mib,"cpu":cpu,"admission":admission}))?;
         Ok(result)
     }
     pub fn step(&mut self) -> Result<()> {
