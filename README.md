@@ -4,6 +4,8 @@
 
 PageRoost runs your C project in a local Firecracker microVM. Import a directory, compile it and run its tests. The session keeps build outputs between commands and discards its private disk when you destroy it. A Rust PID 1 runs bounded tools over virtio-vsock.
 
+The long-term goal is a lightweight Linux guest for developers, AI agents and orchestrators. The model runs outside the guest. The systems question is how little host memory a waiting workspace can use while keeping the next tool call fast. This preview supports trusted local projects.
+
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.
@@ -37,7 +39,7 @@ docker build -t pageroost:local .
 PAGEROOST_IMAGE=pageroost:local bash scripts/run-container.sh ./examples/vector
 ```
 
-The [distribution guide](docs/m19.md) covers the GHCR tag `ghcr.io/tamurtariq/pageroost:0.1.1`, `nix build`, `nix develop` and the crates.io dry run. Nix and Cargo build the host CLI. The Ubuntu installer provides the guest files needed for persistent sessions.
+The [distribution guide](docs/m19.md) covers the [public GHCR image](https://github.com/tamurtariq/pageroost/pkgs/container/pageroost), `nix build`, `nix develop` and the crates.io dry run. Nix and Cargo build the host CLI. The Ubuntu installer provides the guest files needed for persistent sessions.
 
 ## Recover after a crash
 
