@@ -131,7 +131,7 @@ pub fn configure(root: &Path, cid: u32, mode: Mode) -> Result<()> {
 
 fn bridge(root: &Path) -> Result<UnixStream> {
     let mut stream = socket(&root.join("vsock.sock"))?;
-    writeln!(stream, "CONNECT {PORT}")?;
+    stream.write_all(format!("CONNECT {PORT}\n").as_bytes())?;
     let mut buf = Vec::new();
     loop {
         let mut byte = [0];
@@ -153,7 +153,43 @@ pub fn job(
     boot_id: &str,
     action: pr_protocol::Action,
 ) -> Result<pr_protocol::Outcome> {
+    if matches!(action, pr_protocol::Action::Status) {
+        return read_only_retry(|| {
+            dispatch(&mut bridge(root)?, boot_id, pr_protocol::Action::Status)
+        });
+    }
     supervised_job(root, boot_id, action, |_, _| Ok(()))
+}
+
+fn disconnected(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    })
+}
+
+// Only a read-only operation can safely reopen a bridge after a lost reply.
+// Protocol errors, stale generations and timeouts always reach the caller.
+fn read_only_retry<T>(mut request: impl FnMut() -> Result<T>) -> Result<T> {
+    let start = std::time::Instant::now();
+    for delay in [5, 20, 80] {
+        let pause = Duration::from_millis(delay);
+        match request() {
+            Err(error)
+                if disconnected(&error)
+                    && start.elapsed() + pause <= Duration::from_millis(150) =>
+            {
+                eprintln!("Retrying read-only vsock request in {delay} ms ({error:#})");
+                std::thread::sleep(pause);
+            }
+            result => return result,
+        }
+    }
+    request()
 }
 
 pub fn supervised_job(
@@ -168,14 +204,7 @@ pub fn supervised_job(
     let mut connection = bridge(root);
     for delay in [5, 20, 80] {
         let Err(error) = &connection else { break };
-        let transient = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::BrokenPipe
-                    | std::io::ErrorKind::UnexpectedEof
-            )
-        });
+        let transient = disconnected(error);
         let pause = Duration::from_millis(delay);
         if !transient || begin.elapsed() + pause > Duration::from_millis(150) {
             break;
@@ -261,8 +290,13 @@ fn retry_handshakes_but_never_replay_an_acknowledged_request() {
     fs::remove_dir_all(path).unwrap();
 }
 pub fn request(root: &Path, op: Op) -> Result<Reply> {
-    let mut stream = bridge(root)?;
-    control(&mut stream, op)
+    control(&mut bridge(root)?, op)
+}
+
+// Policy heartbeats must observe every loss to invalidate idle time.
+// Only the CLI's pre-dispatch identity read is retried here.
+pub fn inspect_probe(root: &Path) -> Result<Reply> {
+    read_only_retry(|| request(root, Op::Probe))
 }
 
 fn control(stream: &mut UnixStream, op: Op) -> Result<Reply> {
@@ -270,14 +304,16 @@ fn control(stream: &mut UnixStream, op: Op) -> Result<Reply> {
     let mut nonce = [0; 8];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     let nonce = u64::from_ne_bytes(nonce);
+    let mut frame = Vec::new();
     send(
-        stream,
+        &mut frame,
         &Request {
             version: VERSION,
             op,
             nonce,
         },
     )?;
+    stream.write_all(&frame)?;
     let reply: Reply = receive(stream)?;
     ensure!(
         reply.version == VERSION && reply.nonce == nonce && reply.op == op,

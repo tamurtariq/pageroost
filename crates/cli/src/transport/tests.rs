@@ -57,6 +57,40 @@ fn build(id: u64) -> Action {
 }
 
 #[test]
+fn transient_disconnect_reopens_only_read_only_cli_requests() {
+    run_peer(
+        "read-disconnect",
+        |listener| {
+            let mut first = accept(listener);
+            let req: Request = receive(&mut first).unwrap();
+            assert_eq!(req.op, Op::Probe);
+            drop(first);
+            reply(&mut accept(listener), Op::Probe, "boot1");
+            for i in 0..2 {
+                let mut s = accept(listener);
+                let j: Job = receive(&mut s).unwrap();
+                assert_eq!(j.action, Action::Status);
+                if i == 1 {
+                    send(
+                        &mut s,
+                        &Outcome {
+                            boot_id: j.boot_id,
+                            latest: 19,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+        },
+        |path, _| {
+            assert_eq!(inspect_probe(path).unwrap().boot_id, "boot1");
+            assert_eq!(job(path, "boot1", Action::Status).unwrap().latest, 19);
+        },
+    );
+}
+
+#[test]
 fn ordered_jobs_probes_and_shutdown_share_one_bridge() {
     run_peer(
         "reuse",

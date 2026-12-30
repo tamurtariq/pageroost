@@ -2,14 +2,13 @@ use pr_protocol::{Action, Job, Outcome, VERSION};
 use std::{
     collections::VecDeque,
     fs::{self, File},
-    io::{self, Read},
+    io,
     os::{
         fd::AsRawFd,
         unix::process::{CommandExt, ExitStatusExt},
     },
     process::{Command, Stdio},
     sync::Mutex,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -71,6 +70,8 @@ pub fn setup() -> io::Result<()> {
     fs::create_dir(GROUP)?;
     fs::write(format!("{GROUP}/memory.max"), "1468006400")?;
     fs::write(format!("{GROUP}/pids.max"), "32")?;
+    // OOM kills the entire invocation, including make recipes and grandchildren.
+    fs::write(format!("{GROUP}/memory.oom.group"), "1")?;
     fs::create_dir(WORKER)?;
     fs::write(format!("{WORKER}/memory.max"), "33554432")?;
     fs::write(format!("{WORKER}/pids.max"), "2")?;
@@ -257,21 +258,8 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
     }
 }
 
-fn drain(mut pipe: impl Read) -> io::Result<(String, bool)> {
-    let mut buf = [0; 8192];
-    let mut kept = Vec::new();
-    let mut truncated = false;
-    loop {
-        let n = pipe.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        let take = n.min(OUTPUT - kept.len());
-        kept.extend_from_slice(&buf[..take]);
-        truncated |= take < n;
-    }
-    Ok((String::from_utf8_lossy(&kept).into_owned(), truncated))
-}
+mod resources;
+use resources::{Capture, Pressure, collect, wait};
 
 fn command(group_name: &str, tool: &str, value: u32) -> io::Result<Command> {
     let group = File::options()
@@ -296,7 +284,17 @@ fn command(group_name: &str, tool: &str, value: u32) -> io::Result<Command> {
     // the bounded group before dropping credentials. All control FDs are CLOEXEC.
     unsafe {
         cmd.pre_exec(move || {
+            let files = libc::rlimit {
+                rlim_cur: 256,
+                rlim_max: 256,
+            };
+            let core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
             if libc::write(group.as_raw_fd(), c"0".as_ptr().cast(), 1) != 1
+                || libc::setrlimit(libc::RLIMIT_NOFILE, &files) != 0
+                || libc::setrlimit(libc::RLIMIT_CORE, &core) != 0
                 || libc::setgroups(0, std::ptr::null()) != 0
                 || libc::setgid(1000) != 0
                 || libc::setuid(1000) != 0
@@ -316,45 +314,34 @@ fn execute(
     budget: Duration,
     start: Instant,
 ) -> io::Result<Outcome> {
+    // An interrupted cleanup must not leave the next command sharing its budget.
+    resources::ready()?;
+    let before = imported().then(Pressure::read).transpose()?;
     let mut child = command(GROUP, &format!("{tool:?}"), value)?.spawn()?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let out = thread::spawn(move || drain(stdout));
-    let err = thread::spawn(move || drain(stderr));
-    let mut state = "exited";
-    while child.try_wait()?.is_none() {
-        if STATE.lock().unwrap().as_ref().unwrap().cancel {
-            state = "cancelled";
-            break;
-        }
-        if start.elapsed() >= budget {
-            state = "timeout";
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    // Kill any descendants left behind, even after a normal direct-child exit.
-    fs::write(format!("{GROUP}/cgroup.kill"), "1")?;
-    let status = child.wait()?;
-    let (stdout, a) = out.join().unwrap()?;
-    let (stderr, b) = err.join().unwrap()?;
-    for _ in 0..100 {
-        // SAFETY: the direct child has been waited for. PID 1 now owns all orphans.
-        let reaped = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if reaped <= 0
-            && fs::read_to_string(format!("{GROUP}/cgroup.events"))?.contains("populated 0")
-        {
-            return Ok(Outcome {
-                state: state.into(),
-                exit: status.code(),
-                signal: status.signal(),
-                stdout,
-                stderr,
-                truncated: a || b,
-                ..Default::default()
-            });
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    Err(io::Error::other("tool group did not drain"))
+    let mut stdout = Capture::default();
+    let mut stderr = Capture::default();
+    let state = wait(&mut child, &mut stdout, &mut stderr, start, budget);
+    // Cleanup even on a pipe or wait error. Do not wait for EOF from an orphan.
+    let status = collect(&mut child)?;
+    let state = state?;
+    stdout.finish(child.stdout.as_mut().unwrap())?;
+    stderr.finish(child.stderr.as_mut().unwrap())?;
+    let hint = if !status.success()
+        && let Some(before) = before
+    {
+        before.diagnosis(Pressure::read()?)
+    } else {
+        ""
+    };
+    let (stdout, a) = stdout.text("");
+    let (stderr, b) = stderr.text(hint);
+    Ok(Outcome {
+        state: state.into(),
+        exit: status.code(),
+        signal: status.signal(),
+        stdout,
+        stderr,
+        truncated: a || b,
+        ..Default::default()
+    })
 }

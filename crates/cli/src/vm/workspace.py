@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -9,23 +10,75 @@ import tempfile
 
 LIMIT = 16 * 1024 * 1024
 ENTRIES = 2048
-SKIP = {".git", ".svn", ".hg", ".ssh", ".aws", ".gnupg", ".env"}
+SCAN_LIMIT = 8192
+SKIP = {".git", ".svn", ".hg", ".ssh", ".aws", ".gnupg", ".env",
+        ".docker", ".kube", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
 MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def excluded(name):
+    lower = name.casefold()
+    return (lower in SKIP or lower.startswith(".env.") or
+            lower.endswith((".o", ".pem", ".key", ".p12", ".pfx")))
+
+
+def open_root(source):
+    # O_NOFOLLOW alone only protects the final component of a pathname.
+    path = Path(source)
+    parent = os.open(path.anchor or ".", os.O_PATH | os.O_DIRECTORY)
+    try:
+        for part in path.parts:
+            if part == path.anchor:
+                continue
+            if excluded(part):
+                raise ValueError("workspace path contains an excluded name")
+            child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        if os.path.samestat(os.fstat(parent), os.stat("/")):
+            raise ValueError("cannot import the host filesystem root")
+        return os.open(".", DIR_FLAGS, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def unchanged(before, after, name):
+    if (not os.path.samestat(before, after) or
+            any(getattr(before, key) != getattr(after, key) for key in
+                ("st_size", "st_mode", "st_nlink", "st_ctime_ns", "st_mtime_ns"))):
+        raise ValueError(f"entry changed during import: {name!r}")
+
+
+def mount_id(fd):
+    # st_dev alone cannot identify a bind mount from the same filesystem.
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise ValueError("cannot establish workspace mount identity")
 
 
 def snapshot(source, dest):
-    remaining, entries = LIMIT, ENTRIES
+    remaining, entries, scans = LIMIT, ENTRIES, SCAN_LIMIT
 
     def copy_tree(parent, target, depth):
-        nonlocal remaining, entries
+        nonlocal remaining, entries, scans
         if depth > 32:
             raise ValueError("workspace exceeds 32 directory levels")
+        initial = os.fstat(parent)
         target.mkdir(mode=0o700)
         with os.scandir(parent) as items:
             for item in items:
                 name = item.name
-                if name in SKIP or name.startswith(".env.") or name.endswith(".o"):
+                scans -= 1
+                if scans < 0:
+                    raise ValueError("workspace scan limit exceeded")
+                if excluded(name):
                     continue
+                if any(ord(c) < 32 or ord(c) == 127 for c in name):
+                    raise ValueError("control character in workspace filename")
                 if name == ".pageroost-program":
                     raise ValueError("reserved filename .pageroost-program")
                 entries -= 1
@@ -33,31 +86,40 @@ def snapshot(source, dest):
                     raise ValueError("workspace exceeds 2048 entries")
                 path = target / name
                 info = item.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-                    try:
-                        copy_tree(child, path, depth+1)
-                    finally:
-                        os.close(child)
-                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as src:
-                        current = os.fstat(src.fileno())
-                        if not os.path.samestat(info, current) or current.st_nlink != 1:
-                            raise ValueError(f"file changed during import: {name!r}")
-                        if current.st_size > remaining:
+                # Pin the actual inode before opening it for I/O. Even a racing
+                # replacement with a device node must never open the device.
+                pin = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    unchanged(info, os.fstat(pin), name)
+                    if mount_id(pin) != source_mount:
+                        raise ValueError(f"nested mount in workspace: {name!r}")
+                    if stat.S_ISDIR(info.st_mode):
+                        child = os.open(".", DIR_FLAGS, dir_fd=pin)
+                        try:
+                            copy_tree(child, path, depth+1)
+                        finally:
+                            os.close(child)
+                    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        if info.st_size > remaining:
                             raise ValueError("workspace exceeds 16 MiB")
-                        data = src.read(current.st_size + 1)
-                        if len(data) != current.st_size:
+                        with open(f"/proc/self/fd/{pin}", "rb") as src:
+                            data = src.read(info.st_size + 1)
+                        if len(data) != info.st_size:
                             raise ValueError(f"file changed during import: {name!r}")
                         remaining -= len(data)
-                        path.write_bytes(data)
-                        path.chmod(0o700 if info.st_mode & 0o111 else 0o600)
-                else:
-                    raise ValueError(f"links and special files are unsupported: {name!r}")
+                        with path.open("xb") as dest_file:
+                            dest_file.write(data)
+                            os.fchmod(dest_file.fileno(), 0o700 if info.st_mode & 0o111 else 0o600)
+                    else:
+                        raise ValueError(f"links and special files are unsupported: {name!r}")
+                    unchanged(info, os.fstat(pin), name)
+                finally:
+                    os.close(pin)
+        unchanged(initial, os.fstat(parent), target.name)
 
-    root = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW)
+    root = open_root(source)
     try:
+        source_mount = mount_id(root)
         copy_tree(root, dest, 0)
     finally:
         os.close(root)
@@ -83,13 +145,21 @@ def main():
             disk.truncate(64 * 1024 * 1024)
         subprocess.run(["/usr/sbin/mke2fs", "-q", "-F", "-t", "ext4", "-L", "work",
                         "-E", "root_owner=0:0", "-d", root, image],
-                       check=True, stdout=sys.stderr)
+                       check=True, stdout=sys.stderr, timeout=30)
         with image.open("rb") as disk:
             shutil.copyfileobj(disk, sys.stdout.buffer)
 
 
+def expired(_signum, _frame):
+    raise TimeoutError("workspace preparation exceeded 60 seconds")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(60)
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Workspace import failed: {error}")
+    finally:
+        signal.alarm(0)

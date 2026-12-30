@@ -59,6 +59,7 @@ case ${1:-help} in
         echo '  ./pageroost build dev-01     Compile it'
         echo '  ./pageroost test dev-01 42   Check the result'
         echo '  ./pageroost stats dev-01     Inspect guest memory'
+        echo '  ./pageroost recover dev-01   Check abandoned state before using --discard'
         echo '  ./pageroost destroy dev-01   Shut down and discard the workspace'
         [[ -x $bin ]] || exit 0
         exec "$bin" "${@:-help}"

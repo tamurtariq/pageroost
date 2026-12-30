@@ -10,7 +10,7 @@ use std::{
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub(super) fn snapshot(cache: &Path, source: &Path) -> Result<File> {
@@ -44,12 +44,16 @@ pub(super) fn snapshot(cache: &Path, source: &Path) -> Result<File> {
         .arg(source)
         .uid(account("SUDO_UID")?)
         .gid(account("SUDO_GID")?)
+        .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .status()
         .context("start workspace importer")?;
+    ensure!(status.success(), "workspace importer failed ({status})");
+    file.sync_data()
+        .context("flush imported work disk to /srv")?;
     ensure!(
-        status.success() && file.metadata()?.len() == 64 * 1024 * 1024,
-        "could not prepare work disk"
+        file.metadata()?.len() == 64 * 1024 * 1024,
+        "incomplete workspace disk"
     );
     Ok(file)
 }

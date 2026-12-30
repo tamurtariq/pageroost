@@ -209,15 +209,23 @@ pub fn run() -> io::Result<()> {
                 libc::SOCK_CLOEXEC,
             )
         };
-        if fd < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
+        if fd < 0 {
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EINTR | libc::ECONNABORTED) => continue,
+                Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => {
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                _ => return Err(err),
+            }
         }
         let conn = unsafe { File::from_raw_fd(checked(fd)?) };
         if LIVE.load(Ordering::SeqCst) >= 8 {
             continue;
         }
         LIVE.fetch_add(1, Ordering::SeqCst);
-        thread::spawn(move || {
+        let spawned = thread::Builder::new().spawn(move || {
             match respond(conn) {
                 Ok(true) => {
                     // Allow virtio to deliver the final reply before stopping the guest.
@@ -236,5 +244,10 @@ pub fn run() -> io::Result<()> {
             }
             LIVE.fetch_sub(1, Ordering::SeqCst);
         });
+        if let Err(error) = spawned {
+            LIVE.fetch_sub(1, Ordering::SeqCst);
+            eprintln!("pr-init: cannot start handler: {error}");
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 }

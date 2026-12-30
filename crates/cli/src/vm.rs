@@ -1,4 +1,5 @@
 mod doctor;
+mod recovery;
 mod sessions;
 mod workspace;
 
@@ -223,6 +224,12 @@ enum Action {
         #[arg(default_value = "m1")]
         id: String,
     },
+    /// Inspect an abandoned slot. Only --discard removes its private data.
+    Recover {
+        id: String,
+        #[arg(long)]
+        discard: bool,
+    },
     /// Shut down a session and discard its writable disk.
     Destroy {
         #[arg(default_value = "m1")]
@@ -302,17 +309,24 @@ struct Jail {
     slot: Slot,
     child: Option<Child>,
     owned: bool,
+    lease: File,
 }
 impl Jail {
     fn reserve(slot: Slot) -> Result<Self> {
+        recovery::reserve_space()?;
         DirBuilder::new().mode(0o700).create(slot.base).context(
             "session already exists or jail parent unavailable; inspect before retrying",
         )?;
-        Ok(Self {
+        let lease = File::open(slot.base)?;
+        lease.lock().context("reserve session lease")?;
+        let jail = Self {
             slot,
             child: None,
             owned: true,
-        })
+            lease,
+        };
+        recovery::record(slot, &jail.lease, false, None)?;
+        Ok(jail)
     }
     fn prepare(&self, cache: &Path, imported: Option<&Path>) -> Result<String> {
         let base = Path::new(self.slot.base);
@@ -383,17 +397,24 @@ impl Jail {
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
+        recovery::record(self.slot, &self.lease, true, None)?;
+        let parent = std::process::id();
         // SAFETY: prctl is a direct Linux syscall, with no allocation in the child.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
                 }
                 Ok(())
             });
         }
-        self.child = Some(cmd.spawn().context("start verified Firecracker jailer")?);
-        Ok(())
+        let child = cmd.spawn().context("start verified Firecracker jailer")?;
+        let pid = child.id();
+        self.child = Some(child);
+        recovery::record(self.slot, &self.lease, false, Some(pid))
     }
     fn check(&mut self) -> Result<()> {
         if let Some(status) = self.child.as_mut().context("missing VMM")?.try_wait()? {
@@ -415,14 +436,15 @@ impl Jail {
         }
     }
     fn cleanup(&mut self) -> Result<()> {
-        if let Some(mut child) = self.child.take() {
+        if let Some(child) = self.child.as_mut() {
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }
             child.wait()?;
+            self.child = None;
         }
         if self.owned {
-            fs::remove_dir_all(self.slot.base).context("remove owned session")?;
+            recovery::remove(self.slot, &self.lease).context("remove owned session")?;
             self.owned = false;
         }
         Ok(())
@@ -599,7 +621,7 @@ fn probe_slot(slot: Slot) -> Result<Reply> {
     let root = Path::new(slot.root);
     let previous: Reply =
         serde_json::from_slice(&fs::read(Path::new(slot.base).join("identity"))?)?;
-    let reply = request(root, Op::Probe)?;
+    let reply = crate::transport::inspect_probe(root)?;
     verify(
         &reply,
         &previous.image,
@@ -825,6 +847,7 @@ pub fn run() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&sessions::inspect(&id)?.1)?
         ),
+        Action::Recover { id, discard } => recovery::recover(&id, discard)?,
         Action::Destroy { id } => {
             sessions::destroy(&id)?;
         }

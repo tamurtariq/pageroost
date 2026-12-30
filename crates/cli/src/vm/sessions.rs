@@ -58,7 +58,7 @@ fn label(s: Slot) -> Result<Option<String>> {
     }
 }
 
-fn resolve(id: &str) -> Result<Slot> {
+pub(super) fn resolve(id: &str) -> Result<Slot> {
     if let Ok(s) = slot(id) {
         return Ok(s);
     }
@@ -73,6 +73,10 @@ fn resolve(id: &str) -> Result<Slot> {
 
 pub(super) fn inspect(id: &str) -> Result<(Slot, Reply)> {
     let s = resolve(id)?;
+    ensure!(
+        !super::recovery::abandoned(s)?,
+        "abandoned supervisor. Inspect with recover {id}"
+    );
     let guest =
         probe_slot(s).with_context(|| format!("cannot reach {id}. Run ./pageroost list"))?;
     ensure!(
@@ -138,6 +142,10 @@ pub(super) fn start(name: &str, cache: &Path, source: Option<&Path>) -> Result<(
             "--same-dir",
             "--expand-environment=no",
             "--service-type=notify",
+            "--property=KillMode=control-group",
+            "--property=TasksMax=96",
+            "--property=MemoryMax=2560M",
+            "--property=MemorySwapMax=0",
             "--property=TimeoutStartSec=45s",
             "--property=TimeoutStopSec=20s",
         ])
@@ -162,6 +170,10 @@ pub(super) fn destroy(id: &str) -> Result<()> {
     // never redirect the stop marker to the replacement guest.
     let dir = File::open(s.base).with_context(|| format!("no session in {}", s.name))?;
     let base = Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string());
+    ensure!(
+        !super::recovery::abandoned(s)?,
+        "abandoned supervisor. Inspect with recover {id}"
+    );
     let (current, reply) = inspect(id)?;
     let saved: Reply = serde_json::from_slice(&fs::read(base.join("identity"))?)?;
     ensure!(
@@ -197,8 +209,18 @@ pub(super) fn list(json_output: bool) -> Result<()> {
             continue;
         }
         let name = label(s)?.unwrap_or_else(|| s.name.into());
-        let guest = probe_slot(s).ok();
-        let state = if base.join("stopping").exists() {
+        let state_check = super::recovery::abandoned(s);
+        let orphan = matches!(state_check, Ok(true));
+        let guest = if orphan || state_check.is_err() {
+            None
+        } else {
+            probe_slot(s).ok()
+        };
+        let state = if state_check.is_err() {
+            "unverified"
+        } else if orphan {
+            "abandoned"
+        } else if base.join("stopping").exists() {
             "stopping"
         } else if guest.is_some() {
             "running"

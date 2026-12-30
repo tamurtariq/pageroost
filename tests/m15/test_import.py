@@ -65,3 +65,68 @@ class ImportTests(unittest.TestCase):
         self.dest = self.dest.with_name("next")
         with patch.object(workspace, "ENTRIES", 0), self.assertRaisesRegex(ValueError, "entries"):
             self.copy()
+
+    def test_excluded_names_and_permissions(self):
+        tools = self.source / "tools"
+        tools.mkdir()
+        for name in (".ENV", ".ENV.prod", "server.pem", "CLIENT.KEY", ".netrc",
+                     ".npmrc", ".kube", ".docker", "id_ed25519", "server.p12"):
+            (tools / name).write_text("private")
+        main = self.source / "main.c"
+        main.touch()
+        main.chmod(0o755)
+        self.copy()
+        self.assertEqual(list((self.dest / "tools").iterdir()), [])
+        self.assertEqual((self.dest / "main.c").stat().st_mode & 0o7777, 0o700)
+
+    def test_parent_symlink_and_host_root(self):
+        alias = self.source.parent / "alias"
+        alias.symlink_to(self.source.parent, target_is_directory=True)
+        with self.assertRaises(OSError):
+            workspace.snapshot(alias / self.source.name, self.dest)
+        with self.assertRaisesRegex(ValueError, "filesystem root"):
+            workspace.snapshot("/", self.dest)
+
+    def test_skipped_files_consume_scan_budget(self):
+        (self.source / ".env").touch()
+        with patch.object(workspace, "SCAN_LIMIT", 0), self.assertRaisesRegex(ValueError, "scan"):
+            self.copy()
+
+    def test_nested_mount_refused_even_with_same_device(self):
+        (self.source / "main.c").touch()
+        with patch.object(workspace, "mount_id", side_effect=[1, 2]), \
+                self.assertRaisesRegex(ValueError, "nested mount"):
+            self.copy()
+
+    def test_directory_replaced_before_open(self):
+        child = self.source / "subdir"
+        child.mkdir()
+        original = os.open
+
+        def race(name, *args, **kwargs):
+            if name == child.name:
+                child.rename(self.source / "previous")
+                child.mkdir()
+            return original(name, *args, **kwargs)
+
+        with patch.object(os, "open", race), self.assertRaisesRegex(ValueError, "changed"):
+            self.copy()
+
+    def test_same_size_overwrite_during_read(self):
+        main = self.source / "main.c"
+        main.write_bytes(b"first")
+        original = open
+
+        def race(path, *args, **kwargs):
+            if str(path).startswith("/proc/self/fd/"):
+                main.write_bytes(b"other")
+                os.utime(main, (100, 100))
+            return original(path, *args, **kwargs)
+
+        with patch("builtins.open", race), self.assertRaisesRegex(ValueError, "changed"):
+            self.copy()
+
+    def test_control_character_in_filename(self):
+        (self.source / "fake\nheader.c").touch()
+        with self.assertRaisesRegex(ValueError, "control character"):
+            self.copy()
