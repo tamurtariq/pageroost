@@ -1,0 +1,5 @@
+image,mode,processes,first_trial_median_ms,second_trial_median_ms,pooled_median_ms
+m21,plain,36,26.646,19.69,24.972
+m21,imports,36,432.892,312.402,408.92
+m22,plain,36,20.487,17.212,19.717
+m22,imports,36,77.461,62.935,72.708

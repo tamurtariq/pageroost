@@ -10,6 +10,8 @@ The long-term goal is a lightweight Linux guest for developers, AI agents and or
 
 **M21 source build** · [Run the local agent API](docs/m21.md). Start `./pageroost serve --workspace-root ./examples` after preparing the Python profile from this checkout. In a second terminal run `python3 examples/agent/client.py`. Agents can renew leases, cancel work and reconnect to a running guest after a server crash.
 
+**M22 source build** · [Suspend idle guests and resume on demand](docs/m22.md). Supply an optional `idle_ms` when creating an API session. Try `python3 examples/agent/idle.py` with the server above. The VM keeps its memory and releases clean backing-file cache. The Python guest now includes precompiled startup modules.
+
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.
@@ -50,6 +52,8 @@ The [distribution guide](docs/m19.md) covers the [public GHCR image](https://git
 Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
 
 ## Research milestones
+
+The [M22 eight-session AC pilot](docs/m22.md#final-implementation) measured 1,065 MiB idle with suspension versus 1,792 MiB on M21. Almost all of the savings came from file cache and kernel memory. P99 readiness rose from 19.3 to 32.5 ms. P99 time to the first verified project test fell from 689 to 134 ms with the revised host and Python guest. Suspension remains opt-in.
 
 The [M20 C workspace pilot](docs/m20.md#sustained-c-workspace-comparison) exercised 6,064 scheduled rebuilds. Four idle sessions used 1,118 MiB of host cgroup memory versus 2,601 MiB on v0.1.1, mostly from smaller private disk copies. M20 ran eight sessions under 3 GiB without hitting the cap. Both versions completed eight. Per-trial latency varied enough that a repeatable p99 improvement remains unproven.
 

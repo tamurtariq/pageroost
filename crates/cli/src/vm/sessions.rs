@@ -74,6 +74,10 @@ pub(super) fn resolve(id: &str) -> Result<Slot> {
 pub(super) fn inspect(id: &str) -> Result<(Slot, Reply)> {
     let s = resolve(id)?;
     ensure!(
+        !Path::new(s.base).join("agent.enabled").try_exists()?,
+        "use the agent API for suspendable sessions"
+    );
+    ensure!(
         !super::recovery::abandoned(s)?,
         "abandoned supervisor. Inspect with recover {id}"
     );
@@ -222,7 +226,8 @@ pub(super) fn list(json_output: bool) -> Result<()> {
         let name = label(s)?.unwrap_or_else(|| s.name.into());
         let state_check = super::recovery::abandoned(s);
         let orphan = matches!(state_check, Ok(true));
-        let guest = if orphan || state_check.is_err() {
+        let suspended = base.join("agent.paused").try_exists()?;
+        let guest = if orphan || state_check.is_err() || suspended {
             None
         } else {
             probe_slot(s).ok()
@@ -233,6 +238,8 @@ pub(super) fn list(json_output: bool) -> Result<()> {
             "abandoned"
         } else if base.join("stopping").exists() {
             "stopping"
+        } else if suspended {
+            "suspended"
         } else if guest.is_some() {
             "running"
         } else {

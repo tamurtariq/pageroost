@@ -76,6 +76,7 @@ fn renew_is_atomic_and_cannot_resurrect_an_expired_lease() {
     let mut lease = Lease {
         config: Config {
             uid: 1,
+            idle_ms: None,
             runtime: "python".into(),
             ttl_s: 5,
             source_hash: "test".into(),
@@ -98,4 +99,116 @@ fn renew_is_atomic_and_cannot_resurrect_an_expired_lease() {
     assert_eq!(stored.until, 5200);
     fs::remove_file(temp.join("agent.json")).unwrap();
     fs::remove_dir(temp).unwrap();
+}
+
+#[test]
+fn suspension_must_leave_time_before_expiration() {
+    for (ms, ttl, valid) in [
+        (0, 5, false),
+        (249, 5, false),
+        (250, 2, true),
+        (1999, 2, true),
+        (2000, 2, false),
+        (u64::MAX, 5, false),
+    ] {
+        assert_eq!(idle::validate(ms, ttl).is_ok(), valid);
+    }
+    let legacy: Config = serde_json::from_value(json!({
+        "uid":1000,"runtime":"c","source_hash":"source","ttl_s":10
+    }))
+    .unwrap();
+    assert_eq!(legacy.idle_ms, None);
+}
+
+#[test]
+fn a_lost_resume_reply_is_reconciled_before_removing_intent() {
+    use crate::vm::Slot;
+    use pr_protocol::{Job, Outcome, receive, send};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        thread,
+    };
+
+    let temp = std::env::temp_dir().join(format!("pr-wake-{}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    let root = temp.join("root");
+    fs::create_dir(&root).unwrap();
+    let slot = Slot {
+        base: Box::leak(temp.to_str().unwrap().to_owned().into_boxed_str()),
+        root: Box::leak(root.to_str().unwrap().to_owned().into_boxed_str()),
+        uid: 1,
+        cid: 3,
+        name: "test",
+    };
+    for name in ["agent.lock", "agent.flight", "agent.paused"] {
+        fs::File::create_new(temp.join(name)).unwrap();
+    }
+    fs::write(temp.join("name"), "agent").unwrap();
+    let mut lease = Lease {
+        config: Config {
+            uid: 1,
+            runtime: "c".into(),
+            ttl_s: 60,
+            source_hash: "hash".into(),
+            idle_ms: Some(250),
+        },
+        generation: "boot".into(),
+        name: "agent".into(),
+        until: u64::MAX,
+    };
+    lease.renew(&temp, now().unwrap()).unwrap();
+    let gate = Gate::open(slot).unwrap();
+    let api = UnixListener::bind(root.join("api.sock")).unwrap();
+    let vsock = UnixListener::bind(root.join("vsock.sock")).unwrap();
+    let server = thread::spawn(move || {
+        // The VM resumed but the server died before clearing its marker.
+        // Never send a second PATCH, and never accept a foreign guest.
+        for boot in ["stale", "boot"] {
+            let (mut s, _) = api.accept().unwrap();
+            let mut http = BufReader::new(&s);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(http.read_line(&mut head).unwrap() > 0);
+            }
+            assert!(head.starts_with("GET / HTTP/1.1"));
+            let body = r#"{"state":"Running"}"#;
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            let (mut conn, _) = vsock.accept().unwrap();
+            let mut handshake = String::new();
+            BufReader::new(&conn).read_line(&mut handshake).unwrap();
+            assert_eq!(handshake, "CONNECT 5000\n");
+            conn.write_all(b"OK 17\n").unwrap();
+            let req: Job = receive(&mut conn).unwrap();
+            assert_eq!(req.action, Work::Status);
+            send(
+                &mut conn,
+                &Outcome {
+                    boot_id: boot.into(),
+                    state: "ok".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+    });
+    assert!(idle::wake(&gate, slot).is_err());
+    assert!(idle::marked(&gate).unwrap());
+    assert_eq!(idle::wake(&gate, slot).unwrap().unwrap().0.boot_id, "boot");
+    assert!(!idle::marked(&gate).unwrap());
+    assert!(idle::wake(&gate, slot).unwrap().is_none());
+    let flight = gate.flight().unwrap();
+    idle::touch(&flight).unwrap();
+    assert_eq!(idle::tick(&gate, slot, 10000).unwrap(), 50);
+    drop(flight);
+    assert!(idle::tick(&gate, slot, 10000).unwrap() > 0);
+    drop(gate);
+    server.join().unwrap();
+    fs::remove_dir_all(&temp).unwrap();
 }

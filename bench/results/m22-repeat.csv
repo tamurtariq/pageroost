@@ -1,0 +1,3 @@
+trial,arm,sessions,trials,returns,cap_hits,idle_current_mib,idle_anon_mib,idle_file_mib,idle_kernel_mib,cycle_mib,peak_mib,sample_gap_ms,idle_gap_ms,ready_p50_ms,ready_p99_ms,submit_p99_ms,vmm_and_probe_p99_ms,first_test_p99_ms,python_tests,python_test_p50_ms,python_test_p99_ms,python_build_p50_ms
+8-a5,m21,8,1,256,2702,1791.926,668.258,1083.94,39.651,1791.853,1792.0,100.84,100.471,4.139,13.238,11.298,,197.199,64,139.605,197.276,423.823
+8-b5,m22,8,1,256,0,756.223,664.746,78.915,11.433,763.261,1266.375,119.246,100.555,7.208,42.522,39.727,29.292,143.694,64,61.129,170.127,184.386

@@ -26,6 +26,8 @@ pub(super) fn now() -> Result<u64> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     pub uid: u32,
+    #[serde(default)]
+    pub idle_ms: Option<u64>,
     pub runtime: String,
     pub ttl_s: u32,
     pub source_hash: String,
@@ -94,7 +96,10 @@ impl Gate {
     }
 
     pub fn flight(&self) -> Result<File> {
-        let f = File::open(self.base.join("agent.flight"))?;
+        let f = File::options()
+            .read(true)
+            .write(true)
+            .open(self.base.join("agent.flight"))?;
         match f.try_lock() {
             Ok(()) => Ok(f),
             Err(TryLockError::WouldBlock) => anyhow::bail!("busy"),
@@ -120,6 +125,8 @@ pub(super) fn await_removal(dir: File) -> Result<()> {
 pub(in crate::vm) struct Timer {
     next: Instant,
     until: u64,
+    idle: Option<u64>,
+    trimmed: bool,
 }
 
 pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Option<Timer>> {
@@ -139,11 +146,19 @@ pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Optio
     };
     let base = Path::new(slot.base);
     File::create_new(base.join("agent.lock"))?;
-    File::create_new(base.join("agent.flight"))?;
+    let flight = File::create_new(base.join("agent.flight"))?;
+    let idle = lease.config.idle_ms;
+    if let Some(delay) = idle {
+        super::idle::validate(delay, lease.config.ttl_s)?;
+        super::idle::touch(&flight)?;
+        File::create_new(base.join("agent.enabled"))?;
+    }
     lease.renew(base, now()?)?;
     Ok(Some(Timer {
         next: Instant::now(),
         until: lease.until,
+        idle,
+        trimmed: false,
     }))
 }
 
@@ -152,15 +167,34 @@ impl Timer {
         if Instant::now() < self.next {
             return Ok(false);
         }
-        self.next = Instant::now() + Duration::from_millis(250);
+        self.next =
+            Instant::now() + Duration::from_millis(if self.idle.is_some() { 50 } else { 250 });
         // Heartbeats can only extend a live lease. Leave the disk and locks
         // alone until the last observed deadline, including while idle.
-        if now()? < self.until {
+        if now()? < self.until && self.idle.is_none() {
             return Ok(false);
         }
         let gate = Gate::open(slot)?;
         self.until = gate.lease.until;
         if now()? < self.until {
+            if let Some(delay) = self.idle {
+                match super::idle::tick(&gate, slot, delay) {
+                    Ok(wait) => {
+                        self.next = Instant::now() + Duration::from_millis(wait.clamp(50, 250));
+                        if !self.trimmed && super::idle::marked(&gate)? {
+                            // Never make the first returning tool wait behind
+                            // filesystem writeback, even on a congested host.
+                            drop(gate);
+                            super::idle::shed_boot_cache(slot);
+                            self.trimmed = true;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Skipping idle transition: {e:#}");
+                        self.next = Instant::now() + Duration::from_millis(250);
+                    }
+                }
+            }
             return Ok(false);
         }
         // A request admitted before expiry gets its bounded execution window.
@@ -171,6 +205,7 @@ impl Timer {
             Err(TryLockError::Error(e)) => return Err(e.into()),
             Ok(()) => {}
         }
+        super::idle::wake(&gate, slot)?;
         if job(Path::new(slot.root), &gate.lease.generation, Work::Status)?
             .active
             .is_some()

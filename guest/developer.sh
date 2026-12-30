@@ -51,7 +51,7 @@ case "$runtime" in
         binary "/usr/bin/$version"
         ln -s "$version" "$root/usr/bin/python3"
         ln -s python3 "$root/usr/bin/python"
-        # Exclude site packages, user modules, bytecode and host credentials.
+        # Exclude site packages, user modules, host bytecode and credentials.
         dpkg-query -L "lib$version-minimal" "lib$version-stdlib" |
         while read -r item; do
             if [[ $item == /usr/lib/"$version"/* && -f $item ]]; then printf '%s\0' "$item"; fi
@@ -59,6 +59,8 @@ case "$runtime" in
         for module in /usr/lib/"$version"/lib-dynload/*.so; do
             if [[ -f $root$module ]]; then libraries "$module"; fi
         done
+        # Compile startup imports using only the staged, immutable stdlib.
+        /usr/bin/python3 -I -S -B guest/python-cache.py "$root/usr/lib/$version"
         ;;
     shell) ;;
     *) echo "Unknown developer runtime: $runtime" >&2; exit 2 ;;

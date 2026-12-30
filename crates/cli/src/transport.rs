@@ -87,6 +87,26 @@ pub fn patch(root: &Path, mib: u64) -> Result<()> {
 pub fn ready(root: &Path) -> Result<()> {
     api(root, "GET", "/", &[], "200")
 }
+
+pub fn paused(root: &Path) -> Result<bool> {
+    let info: Value = serde_json::from_slice(&exchange(root, "GET", "/", &[], "200")?)?;
+    match info["state"].as_str() {
+        Some("Paused") => Ok(true),
+        Some("Running") => Ok(false),
+        _ => anyhow::bail!("unexpected Firecracker state"),
+    }
+}
+
+pub fn pause(root: &Path, paused: bool) -> Result<()> {
+    let state = if paused { "Paused" } else { "Resumed" };
+    api(
+        root,
+        "PATCH",
+        "/vm",
+        &serde_json::to_vec(&json!({"state":state}))?,
+        "204",
+    )
+}
 fn put(root: &Path, route: &str, body: Value) -> Result<()> {
     api(root, "PUT", route, &serde_json::to_vec(&body)?, "204")
 }

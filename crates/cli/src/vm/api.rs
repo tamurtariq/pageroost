@@ -1,5 +1,6 @@
 //! Local agent RPC. The server stores no client state or copies of tool output.
 //! Session identity and request history belong to the supervisor and guest.
+mod idle;
 mod lease;
 mod server;
 #[cfg(test)]
@@ -34,6 +35,7 @@ enum Method {
         runtime: String,
         workspace: PathBuf,
         ttl_s: u32,
+        idle_ms: Option<u64>,
     },
     Session {
         name: String,
@@ -48,6 +50,8 @@ enum Action {
     Heartbeat {},
     Stats {},
     Status {},
+    Suspend {},
+    Resume {},
     Run {
         id: u64,
         tool: Tool,
@@ -88,7 +92,7 @@ fn execution(id: u64, tool: Tool, timeout_ms: u32) -> Result<Work> {
 
 fn describe(lease: &Lease, time: u64) -> Value {
     json!({"name":lease.name, "generation":lease.generation, "runtime":lease.config.runtime,
-           "ttl_s":lease.config.ttl_s, "remaining_ms":lease.until.saturating_sub(time)})
+           "ttl_s":lease.config.ttl_s, "idle_ms":lease.config.idle_ms, "remaining_ms":lease.until.saturating_sub(time)})
 }
 
 struct Service {
@@ -96,6 +100,11 @@ struct Service {
     root: PathBuf,
     cache: PathBuf,
     creating: Mutex<()>,
+}
+
+pub(super) fn wake_for_shutdown(slot: super::Slot) -> Result<()> {
+    idle::wake(&Gate::open(slot)?, slot)?;
+    Ok(())
 }
 
 impl Service {
@@ -124,6 +133,7 @@ impl Service {
                         Err(_) => "unverified",
                         _ if base.join("stopping").exists() => "stopping",
                         _ if time >= lease.until => "expired",
+                        _ if base.join("agent.paused").exists() => "suspended",
                         _ => "leased",
                     });
                     rows.push(row);
@@ -135,6 +145,7 @@ impl Service {
                 runtime,
                 workspace,
                 ttl_s,
+                idle_ms,
             } => {
                 sessions::validate(&name)?;
                 ensure!(
@@ -142,9 +153,13 @@ impl Service {
                     "invalid_runtime"
                 );
                 ensure!((2..=3600).contains(&ttl_s), "invalid_ttl");
+                if let Some(delay) = idle_ms {
+                    idle::validate(delay, ttl_s)?;
+                }
                 let path = source(&self.root, &workspace)?;
                 let config = Config {
                     uid: self.uid,
+                    idle_ms,
                     runtime: runtime.clone(),
                     ttl_s,
                     source_hash: format!(
@@ -222,7 +237,11 @@ impl Service {
             }
             Action::Stats {} => {
                 let mut row = describe(&gate.lease, time);
-                drop(gate);
+                let suspended = idle::marked(&gate)?;
+                row["suspended"] = json!(suspended);
+                if suspended {
+                    return Ok(row);
+                }
                 let guest = super::probe_slot(slot)?;
                 ensure!(guest.boot_id == generation, "stale_generation");
                 row["available_kib"] = json!(guest.available_kib);
@@ -232,6 +251,7 @@ impl Service {
             }
             Action::Destroy {} => {
                 let _flight = gate.flight()?;
+                idle::wake(&gate, slot)?;
                 ensure!(
                     job(root, generation, Work::Status)?.active.is_none(),
                     "busy"
@@ -246,21 +266,50 @@ impl Service {
                 timeout_ms,
             } => {
                 let work = execution(id, tool, timeout_ms)?;
-                let _flight = gate.flight()?;
+                let flight = gate.flight()?;
+                idle::wake(&gate, slot)?;
+                let enabled = gate.lease.config.idle_ms.is_some();
+                gate.admit(generation)?;
                 drop(gate);
                 // PID 1 remembers the exact request, reply and a high-water mark.
                 // Explicit retry with the same ID is safe even after server death.
-                let out = job(root, generation, work).context("outcome_unknown")?;
-                Ok(json!(out))
+                let out = job(root, generation, work);
+                if enabled {
+                    idle::touch(&flight).context("outcome_unknown")?;
+                }
+                Ok(json!(out.context("outcome_unknown")?))
             }
             Action::Cancel { id } => {
                 ensure!(id > 0, "invalid_request");
-                drop(gate);
+                if idle::marked(&gate)? {
+                    return Ok(json!({"id":id,"boot_id":generation,"state":"not_running"}));
+                }
                 Ok(json!(job(root, generation, Work::Cancel { id })?))
             }
-            Action::Status {} => {
-                drop(gate);
-                Ok(json!(job(root, generation, Work::Status)?))
+            Action::Suspend {} => {
+                let _flight = gate.flight()?;
+                idle::suspend(&gate, slot)?;
+                Ok(json!({"generation":generation,"suspended":true}))
+            }
+            Action::Resume {} | Action::Status {} => {
+                let (status, us) = match idle::wake(&gate, slot)? {
+                    Some((out, us)) => (out, Some(us)),
+                    None => (job(root, generation, Work::Status)?, None),
+                };
+                if gate.lease.config.idle_ms.is_some()
+                    && (us.is_some() || matches!(action, Action::Resume {}))
+                {
+                    idle::touch(
+                        &std::fs::File::options()
+                            .write(true)
+                            .open(gate.base.join("agent.flight"))?,
+                    )?;
+                }
+                let mut row = json!(status);
+                if let Some(us) = us {
+                    row["resume_us"] = json!(us);
+                }
+                Ok(row)
             }
             Action::DiscardAbandoned {} => unreachable!(),
         }

@@ -657,6 +657,9 @@ fn boot(
             }
         }
     }
+    if lease.is_some() && Path::new(slot.base).join("agent.paused").try_exists()? {
+        api::wake_for_shutdown(slot)?;
+    }
     let bye = match actor.as_mut() {
         Some(actor) => actor.shutdown()?,
         None => request(root, Op::Shutdown)?,
