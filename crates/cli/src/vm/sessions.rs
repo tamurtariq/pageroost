@@ -92,7 +92,13 @@ pub(super) fn notify_ready() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn start(name: &str) -> Result<()> {
+pub(super) fn imported(id: &str) -> Result<bool> {
+    Ok(Path::new(resolve(id)?.base)
+        .join("workspace")
+        .try_exists()?)
+}
+
+pub(super) fn start(name: &str, cache: &Path, source: Option<&Path>) -> Result<()> {
     ensure!(
         Path::new("/run/systemd/system").is_dir(),
         "named sessions require systemd. See docs/m14.md for foreground mode"
@@ -121,7 +127,11 @@ pub(super) fn start(name: &str) -> Result<()> {
     }
     let s = free.context("no free slot. Check ./pageroost list and ./pageroost doctor")?;
     let unit = format!("pageroost-{}.service", s.name);
+    let disk = source
+        .map(|dir| super::workspace::snapshot(cache, dir))
+        .transpose()?;
     let result = Command::new("/usr/bin/systemd-run")
+        .args(disk.as_ref().map(super::workspace::handoff))
         .args([
             "--quiet",
             "--collect",
@@ -176,7 +186,10 @@ pub(super) fn destroy(id: &str) -> Result<()> {
 pub(super) fn list(json_output: bool) -> Result<()> {
     let mut rows = Vec::new();
     if !json_output {
-        println!("{:<32} {:<5} {:<12} PROFILE", "NAME", "SLOT", "STATE");
+        println!(
+            "{:<32} {:<5} {:<12} {:<9} PROFILE",
+            "NAME", "SLOT", "STATE", "IMPORTED"
+        );
     }
     for s in SLOTS {
         let base = Path::new(s.base);
@@ -192,16 +205,18 @@ pub(super) fn list(json_output: bool) -> Result<()> {
         } else {
             "unavailable"
         };
+        let workspace = base.join("workspace").is_file();
         let profile = guest.as_ref().map(|g| g.profile.as_str());
         if !json_output {
             println!(
-                "{name:<32} {:<5} {state:<12} {}",
+                "{name:<32} {:<5} {state:<12} {:<9} {}",
                 s.name,
+                if workspace { "yes" } else { "no" },
                 profile.unwrap_or("-")
             );
         }
         rows.push(
-            json!({"name":name,"slot":s.name,"state":state,"profile":profile,
+            json!({"name":name,"slot":s.name,"state":state,"profile":profile,"workspace":workspace,
                          "boot_id":guest.map(|g|g.boot_id)}),
         );
     }

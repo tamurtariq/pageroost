@@ -1,6 +1,6 @@
 # PageRoost
 
-**M14 · Named sessions for the v0.1 developer preview**
+**M15 · Bring your own C project to the v0.1 developer preview**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
 
@@ -11,16 +11,17 @@ Start from a trusted checkout on x86-64 Ubuntu with KVM and systemd. WSL2 requir
 ```bash
 ./pageroost init
 ./pageroost doctor
-./pageroost create dev-01
-./pageroost edit dev-01 42
-./pageroost build dev-01
-./pageroost test dev-01 42
-./pageroost stats dev-01
+./pageroost create demo --workspace ./examples/vector
+./pageroost build demo
+./pageroost test demo
+./pageroost stats demo
 ./pageroost list
-./pageroost destroy dev-01
+./pageroost destroy demo
 ```
 
-Expect `PASS 42` from the test. Named sessions run in the background, so all commands work in one terminal. The sample uses a bundled, offline C project with a fixed set of tools. **Destroy discards the writable disk.** Use trusted workloads only. Native free-page reporting remains the default.
+Expect `PASS vector length`. Substitute your own project directory for `./examples/vector`. With a Makefile, PageRoost runs the default target and `make test` inside the guest. Without one, it compiles the top-level C files together and runs the resulting program. See [workspace limits and examples](docs/m15.md).
+
+Use **trusted projects only**. Recipes execute in the guest. Import takes a one-time copy, so changes stay in the guest until destroy discards the writable disk. Native free-page reporting is the default. Omit `--workspace` for the [bundled coding exercise](docs/m14.md).
 
 ## Research milestones
 

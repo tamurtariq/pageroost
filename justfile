@@ -16,6 +16,10 @@ check:
     cargo test --locked -p pr-init --features profile-builds
 
 # Opt-in trusted Linux integration check. Requires a built coding image and idle slots.
+m15-workspaces:
+    python3 -m unittest discover -s tests/m15
+    python3 -I tests/m15/live.py
+
 m14-sessions:
     python3 -I tests/m14/sessions.py
 

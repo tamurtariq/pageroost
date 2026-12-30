@@ -32,7 +32,35 @@ struct State {
 }
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+// The host creates a fresh ext4 snapshot. Assign only regular entries to
+// the workload account, before any guest commands can run.
+fn own_import(dir: &std::path::Path, depth: usize) -> io::Result<()> {
+    if depth > 32 || !dir.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("invalid workspace directory"));
+    }
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            own_import(&item.path(), depth + 1)?;
+        } else if kind.is_file() {
+            std::os::unix::fs::chown(item.path(), Some(1000), Some(1000))?;
+        } else {
+            return Err(io::Error::other("unsupported workspace entry"));
+        }
+    }
+    std::os::unix::fs::chown(dir, Some(1000), Some(1000))
+}
+
+fn imported() -> bool {
+    std::path::Path::new("/work/import").is_dir()
+}
+
 pub fn setup() -> io::Result<()> {
+    if imported() {
+        std::os::unix::fs::chown("/work/workspace-mode", Some(0), Some(0))?;
+        own_import(std::path::Path::new("/work/import"), 0)?;
+    }
     fs::create_dir("/work/project")?;
     std::os::unix::fs::chown("/work/project", Some(1000), Some(1000))?;
     fs::write(
@@ -120,7 +148,7 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
     }
     match job.action {
         Action::Worker { enabled } => {
-            if s.active.is_some() || enabled == s.worker.is_some() {
+            if imported() || s.active.is_some() || enabled == s.worker.is_some() {
                 return reply(s, boot, 0, "rejected");
             }
             let change = if enabled {
@@ -192,7 +220,9 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
             s.cancel = false;
             drop(guard);
             let start = Instant::now();
-            let before = (cfg!(feature = "profile-builds") && tool == pr_protocol::Tool::Build)
+            let before = (!imported()
+                && cfg!(feature = "profile-builds")
+                && tool == pr_protocol::Tool::Build)
                 .then(profile::snapshot);
             let result = execute(tool, value, Duration::from_millis(timeout_ms.into()), start);
             let mut guard = STATE.lock().unwrap();
@@ -248,11 +278,16 @@ fn command(group_name: &str, tool: &str, value: u32) -> io::Result<Command> {
         .write(true)
         .open(format!("{group_name}/cgroup.procs"))?;
     let mut cmd = Command::new("/sbin/pr-tool");
-    cmd.current_dir("/work/project")
+    let work = if imported() {
+        "/work/import"
+    } else {
+        "/work/project"
+    };
+    cmd.current_dir(work)
         .env_clear()
         .env("PATH", "/usr/bin")
         .env("LC_ALL", "C")
-        .env("TMPDIR", "/work/project")
+        .env("TMPDIR", work)
         .args([tool.to_owned(), value.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

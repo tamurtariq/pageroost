@@ -25,6 +25,10 @@ if [[ ${PAGEROOST_CODING:-0} == 1 ]]; then
     install -m755 "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/pr-tool" "$root/sbin/pr-tool"
     strip "$root/sbin/pr-tool"
     bash bench/fixtures/m2/bundle.sh "$root" "$image"
+    if [[ ${PAGEROOST_WORKSPACES:-0} == 1 ]]; then
+        size=448M
+        bash guest/c-toolchain.sh "$root"
+    fi
 fi
 # Populate ext4 without loop devices or mounting an image on the host.
 export E2FSPROGS_FAKE_TIME=1796083200
@@ -40,5 +44,8 @@ done
 cd "$image"
 if [[ -f vmlinux ]]; then
     sha256sum vmlinux kernel.config rootfs.ext4 work.ext4 image-id > SHA256SUMS
+    if [[ ${PAGEROOST_WORKSPACES:-0} == 1 ]]; then
+        sha256sum SHA256SUMS > workspace-v1
+    fi
     cat SHA256SUMS
 fi

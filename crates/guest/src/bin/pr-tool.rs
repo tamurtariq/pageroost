@@ -1,4 +1,4 @@
-//! Offline fixture operations, executed as the unprivileged workload user.
+//! Offline coding operations, executed as the unprivileged workload user.
 #[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
@@ -38,6 +38,44 @@ fn main() -> std::io::Result<()> {
     }
     let value = args.next().unwrap().parse::<u32>().unwrap();
     let run = |program: &str, args: &[&str]| Err(process::Command::new(program).args(args).exec());
+    if std::path::Path::new("/work/import").is_dir() {
+        let mode = fs::read_to_string("/work/workspace-mode")?;
+        match (op.as_str(), mode.as_str()) {
+            ("Build", "make") => return run("/usr/bin/make", &["-j1"]),
+            ("Test", "make") => return run("/usr/bin/make", &["-j1", "test"]),
+            ("Build", "plain") => {
+                let mut sources = Vec::new();
+                for entry in fs::read_dir(".")? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file()
+                        && entry.path().extension().is_some_and(|s| s == "c")
+                    {
+                        sources.push(entry.path());
+                    }
+                }
+                sources.sort();
+                if sources.is_empty() {
+                    return Err(io::Error::other("no C sources"));
+                }
+                if let Err(err) = fs::remove_file(".pageroost-program")
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(err);
+                }
+                return Err(process::Command::new("/usr/bin/gcc")
+                    .args(["-std=c17", "-Wall", "-Wextra", "-I.", "-Iinclude"])
+                    .args(sources)
+                    .args(["-lm", "-o", ".pageroost-program"])
+                    .exec());
+            }
+            ("Test", "plain") => return run("./.pageroost-program", &[]),
+            _ => {
+                return Err(io::Error::other(
+                    "imported workspaces support build and test only",
+                ));
+            }
+        }
+    }
     match op.as_str() {
         "Worker" => {
             for n in 1_u64.. {

@@ -1,5 +1,6 @@
 mod doctor;
 mod sessions;
+mod workspace;
 
 use crate::controller::{Actor, Config, Control, submit};
 use crate::transport::{Mode, configure, job, ready, request, verify};
@@ -125,6 +126,9 @@ enum Action {
         /// Lowercase letters, digits and hyphens, starting with a letter.
         #[arg(conflicts_with = "id")]
         name: Option<String>,
+        /// Copy a trusted local C project into a new named session.
+        #[arg(long, requires = "name", value_name = "DIR")]
+        workspace: Option<PathBuf>,
         /// Explicit foreground slot (m1 through m8, default m1).
         #[arg(long)]
         id: Option<String>,
@@ -178,14 +182,14 @@ enum Action {
         id: String,
         value: u32,
     },
-    /// Compile the example project in the current session.
+    /// Build the imported project or the bundled example.
     Build {
         id: String,
     },
-    /// Check the binary against the expected value.
+    /// Run project tests. Supply VALUE only for the bundled example.
     Test {
         id: String,
-        value: u32,
+        value: Option<u32>,
     },
     /// Run a fixed offline workload inside a live guest and print JSON.
     Exec {
@@ -253,6 +257,8 @@ fn named_and_foreground_arguments() {
     assert!(matches!(parse(&["--id","m3"]).unwrap().action,
         Action::Create{name:None, id:Some(i), ..} if i=="m3"));
     assert!(parse(&["dev-01", "--id", "m1"]).is_err());
+    assert!(parse(&["--workspace", "./src"]).is_err());
+    assert!(parse(&["dev-01", "--workspace", "./src"]).is_ok());
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -277,7 +283,7 @@ fn copy_file(src: &Path, dst: &Path, mode: u32) -> Result<()> {
         .with_context(|| format!("open {}", src.display()))?;
     let metadata = input.metadata()?;
     let limit = if dst.ends_with("rootfs.ext4") {
-        400 * 1024 * 1024
+        448 * 1024 * 1024
     } else {
         64 * 1024 * 1024
     };
@@ -308,7 +314,7 @@ impl Jail {
             owned: true,
         })
     }
-    fn prepare(&self, cache: &Path) -> Result<String> {
+    fn prepare(&self, cache: &Path, imported: Option<&Path>) -> Result<String> {
         let base = Path::new(self.slot.base);
         let root = Path::new(self.slot.root);
         let image = cache.join("image");
@@ -329,8 +335,19 @@ impl Jail {
                 .context("incomplete guest manifest")?
                 .0;
             let dst = root.join(name);
-            copy_file(&image.join(name), &dst, 0o444)?;
-            pin(&dst, expected)?;
+            if name == "work.ext4"
+                && let Some(disk) = imported
+            {
+                copy_file(disk, &dst, 0o600)?;
+                ensure!(
+                    dst.metadata()?.len() == 64 * 1024 * 1024,
+                    "invalid workspace disk"
+                );
+                File::create_new(base.join("workspace"))?;
+            } else {
+                copy_file(&image.join(name), &dst, 0o444)?;
+                pin(&dst, expected)?;
+            }
         }
         let work = root.join("work.ext4");
         chown(&work, Some(self.slot.uid), Some(self.slot.uid))?;
@@ -420,7 +437,7 @@ impl Drop for Jail {
 enum Lifecycle {
     Smoke,
     Foreground,
-    Managed(String),
+    Managed(String, Option<PathBuf>),
 }
 
 fn boot(
@@ -435,10 +452,13 @@ fn boot(
     let policy = config.policy;
     let slot = jail.slot;
     let root = Path::new(slot.root);
-    if let Lifecycle::Managed(name) = &lifecycle {
+    let imported = if let Lifecycle::Managed(name, disk) = &lifecycle {
         fs::write(Path::new(slot.base).join("name"), name)?;
-    }
-    let expected = jail.prepare(cache)?;
+        disk.as_deref()
+    } else {
+        None
+    };
+    let expected = jail.prepare(cache, imported)?;
     let start = Instant::now();
     jail.start()?;
     let deadline = start + timeout;
@@ -522,7 +542,7 @@ fn boot(
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
-    if matches!(lifecycle, Lifecycle::Managed(_)) {
+    if matches!(lifecycle, Lifecycle::Managed(..)) {
         sessions::notify_ready()?;
     }
     if !matches!(lifecycle, Lifecycle::Smoke) {
@@ -630,7 +650,7 @@ fn command(id: &str, action: Work) -> Result<()> {
     check_outcome(&result)
 }
 
-fn example(id: &str, tool: Tool, value: u32) -> Result<()> {
+fn run_tool(id: &str, tool: Tool, value: u32) -> Result<()> {
     let result = dispatch(
         id,
         Work::Exec {
@@ -642,7 +662,13 @@ fn example(id: &str, tool: Tool, value: u32) -> Result<()> {
     )?;
     print!("{}", result.stdout);
     eprint!("{}", result.stderr);
+    if result.truncated {
+        eprintln!("Guest output truncated at 4096 bytes per stream");
+    }
     check_outcome(&result)?;
+    if tool == Tool::Test && result.stdout.is_empty() {
+        println!("PASS {id}");
+    }
     if tool == Tool::Build {
         println!(
             "Built {id} in {:.1} ms (guest time)",
@@ -653,13 +679,12 @@ fn example(id: &str, tool: Tool, value: u32) -> Result<()> {
 }
 
 fn check_outcome(result: &pr_protocol::Outcome) -> Result<()> {
-    ensure!(
-        result.state == "ok" || (result.state == "exited" && result.exit == Some(0)),
-        "guest command failed (state {}, exit {:?})",
-        result.state,
-        result.exit
-    );
-    Ok(())
+    match (result.state.as_str(), result.exit, result.signal) {
+        ("ok", _, _) | ("exited", Some(0), _) => Ok(()),
+        ("exited", Some(code), _) => bail!("guest command failed with exit code {code}"),
+        ("exited", _, Some(signal)) => bail!("guest command stopped by signal {signal}"),
+        (state, _, _) => bail!("guest command failed ({state})"),
+    }
 }
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -676,9 +701,20 @@ pub fn run() -> Result<()> {
         Action::Doctor { cache, json } => doctor::run(&cache, json)?,
         Action::List { json } => sessions::list(json)?,
         Action::Stats { id, json } => sessions::stats(&id, json)?,
-        Action::Edit { id, value } => example(&id, Tool::Edit, value)?,
-        Action::Build { id } => example(&id, Tool::Build, 0)?,
-        Action::Test { id, value } => example(&id, Tool::Test, value)?,
+        Action::Edit { id, value } => run_tool(&id, Tool::Edit, value)?,
+        Action::Build { id } => run_tool(&id, Tool::Build, 0)?,
+        Action::Test { id, value } => {
+            let imported = sessions::imported(&id)?;
+            ensure!(
+                value.is_some() || imported,
+                "the bundled example needs an expected value"
+            );
+            ensure!(
+                value.is_none() || !imported,
+                "use test {id} without a value for an imported workspace"
+            );
+            run_tool(&id, Tool::Test, value.unwrap_or_default())?;
+        }
         Action::Exec {
             id,
             tool,
@@ -704,6 +740,7 @@ pub fn run() -> Result<()> {
         Action::Status { id } => command(&id, Work::Status)?,
         Action::Create {
             name,
+            workspace,
             cache,
             profile,
             id,
@@ -758,8 +795,17 @@ pub fn run() -> Result<()> {
                         "named sessions require the coding profile"
                     );
                     match std::env::var("PAGEROOST_MANAGED_SLOT") {
-                        Ok(id) => (slot(&id)?, Lifecycle::Managed(name)),
-                        Err(_) => return sessions::start(&name),
+                        Ok(id) => {
+                            let disk = workspace
+                                .map(|_| {
+                                    std::env::var_os("PAGEROOST_WORK_DISK")
+                                        .map(PathBuf::from)
+                                        .context("workspace disk missing")
+                                })
+                                .transpose()?;
+                            (slot(&id)?, Lifecycle::Managed(name, disk))
+                        }
+                        Err(_) => return sessions::start(&name, &cache, workspace.as_deref()),
                     }
                 }
                 None => (slot(id.as_deref().unwrap_or("m1"))?, Lifecycle::Foreground),

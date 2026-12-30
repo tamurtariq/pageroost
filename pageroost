@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source checkout launcher. Build as the caller, elevate only the host CLI.
 set -euo pipefail
-cd "$(dirname "$(realpath "$0")")"
+checkout=$(dirname "$(realpath "$0")")
 cache="$HOME/.cache/pageroost/v0.1"
 export CARGO_TARGET_DIR="$cache/target"
 bin="$CARGO_TARGET_DIR/release/pageroost"
@@ -19,7 +19,7 @@ prerequisites() {
         export PATH="$CARGO_HOME/bin:$PATH"
     fi
     local missing=() tool
-    for tool in rustup cargo gcc make as ld curl tar xz bc bison flex python3 mke2fs e2fsck flock; do
+    for tool in rustup cargo gcc make as ld curl tar xz bc bison flex python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
     [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
@@ -33,6 +33,7 @@ prerequisites() {
 case ${1:-help} in
     init)
         [[ $# == 1 && $EUID != 0 ]] || { echo 'Run ./pageroost init as your normal user, without arguments.' >&2; exit 2; }
+        cd "$checkout"
         prerequisites
         mkdir -p "$cache"
         exec 9>"$cache/init.lock"
@@ -40,7 +41,7 @@ case ${1:-help} in
         if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
             rustup target add x86_64-unknown-linux-musl
         fi
-        PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
+        PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
         echo 'Setup complete. Run ./pageroost doctor, then ./pageroost create dev-01.'
         exit 0
         ;;
@@ -50,6 +51,9 @@ case ${1:-help} in
         echo '  ./pageroost init             Build the guest and CLI as a normal user'
         echo '  ./pageroost doctor           Check KVM, systemd and the image'
         echo '  ./pageroost create dev-01    Start a named background session'
+        echo '  ./pageroost create app --workspace ./examples/vector'
+        echo '  ./pageroost build app        Compile the imported project'
+        echo '  ./pageroost test app         Run its tests'
         echo '  ./pageroost list             Show occupied slots'
         echo '  ./pageroost edit dev-01 42   Edit the sample project'
         echo '  ./pageroost build dev-01     Compile it'
@@ -62,6 +66,7 @@ case ${1:-help} in
 esac
 
 if [[ $1 == doctor && ! -x $bin && $EUID != 0 ]]; then
+    cd "$checkout"
     prerequisites
     cargo build --locked --release -p pageroost
 fi
