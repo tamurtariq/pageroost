@@ -242,6 +242,24 @@ fn stop(handle: &File) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn resume(id: &str) -> Result<()> {
+    let slot = sessions::resolve(id)?;
+    let dir = directory(slot)?;
+    dir.try_lock()
+        .context("live supervisor or recovery in progress")?;
+    let owner = read_owner(slot, &dir)?;
+    ensure!(sessions::resolve(id)?.name == slot.name, "session changed");
+    ensure!(
+        !has_mount(&fs::read_to_string("/proc/self/mountinfo")?, slot.base),
+        "mount in jail"
+    );
+    ensure!(
+        owner.host_boot == boot()? && !owner.launching && owner.vmm.is_none(),
+        "requires parked checkpoint on current host boot"
+    );
+    super::api::resume(slot, dir)
+}
+
 pub(super) fn recover(id: &str, discard: bool) -> Result<()> {
     checked_recover(id, discard, None)
 }

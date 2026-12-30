@@ -17,6 +17,9 @@ fn socket(path: &Path) -> Result<UnixStream> {
 }
 fn exchange(root: &Path, method: &str, route: &str, data: &[u8], status: &str) -> Result<Vec<u8>> {
     let mut s = socket(&root.join("api.sock"))?;
+    if route.starts_with("/snapshot/") {
+        s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    }
     let mut frame = Vec::with_capacity(data.len() + 128);
     write!(
         frame,
@@ -116,11 +119,27 @@ pub enum Mode {
     Passive,
     Reporting,
 }
-pub fn configure(root: &Path, cid: u32, mode: Mode) -> Result<()> {
+pub fn snapshot(root: &Path) -> Result<()> {
+    put(
+        root,
+        "/snapshot/create",
+        json!({"snapshot_type":"Diff","snapshot_path":"/save-state","mem_file_path":"/save-memory","sync_snapshot_files":true}),
+    )
+}
+
+pub fn restore(root: &Path) -> Result<()> {
+    put(
+        root,
+        "/snapshot/load",
+        json!({"snapshot_path":"/state","mem_backend":{"backend_type":"File","backend_path":"/memory"},"track_dirty_pages":true,"resume_vm":false}),
+    )
+}
+
+pub fn configure(root: &Path, cid: u32, mode: Mode, track: bool) -> Result<()> {
     put(
         root,
         "/machine-config",
-        json!({"vcpu_count":1,"mem_size_mib":2048,"smt":false}),
+        json!({"vcpu_count":1,"mem_size_mib":2048,"smt":false,"track_dirty_pages":track}),
     )?;
     put(
         root,

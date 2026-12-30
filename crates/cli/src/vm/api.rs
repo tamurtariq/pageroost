@@ -3,6 +3,8 @@
 mod idle;
 mod lease;
 mod server;
+mod snapshot;
+pub(super) use snapshot::{resume, supervise, track};
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +38,7 @@ enum Method {
         workspace: PathBuf,
         ttl_s: u32,
         idle_ms: Option<u64>,
+        snapshot_ms: Option<u64>,
     },
     Session {
         name: String,
@@ -92,7 +95,7 @@ fn execution(id: u64, tool: Tool, timeout_ms: u32) -> Result<Work> {
 
 fn describe(lease: &Lease, time: u64) -> Value {
     json!({"name":lease.name, "generation":lease.generation, "runtime":lease.config.runtime,
-           "ttl_s":lease.config.ttl_s, "idle_ms":lease.config.idle_ms, "remaining_ms":lease.until.saturating_sub(time)})
+           "ttl_s":lease.config.ttl_s, "idle_ms":lease.config.idle_ms, "snapshot_ms":lease.config.snapshot_ms, "remaining_ms":lease.until.saturating_sub(time)})
 }
 
 struct Service {
@@ -100,11 +103,6 @@ struct Service {
     root: PathBuf,
     cache: PathBuf,
     creating: Mutex<()>,
-}
-
-pub(super) fn wake_for_shutdown(slot: super::Slot) -> Result<()> {
-    idle::wake(&Gate::open(slot)?, slot)?;
-    Ok(())
 }
 
 impl Service {
@@ -133,6 +131,7 @@ impl Service {
                         Err(_) => "unverified",
                         _ if base.join("stopping").exists() => "stopping",
                         _ if time >= lease.until => "expired",
+                        _ if base.join("checkpoint.json").exists() => "checkpointed",
                         _ if base.join("agent.paused").exists() => "suspended",
                         _ => "leased",
                     });
@@ -146,6 +145,7 @@ impl Service {
                 workspace,
                 ttl_s,
                 idle_ms,
+                snapshot_ms,
             } => {
                 sessions::validate(&name)?;
                 ensure!(
@@ -156,10 +156,12 @@ impl Service {
                 if let Some(delay) = idle_ms {
                     idle::validate(delay, ttl_s)?;
                 }
+                snapshot::validate(idle_ms, snapshot_ms, ttl_s)?;
                 let path = source(&self.root, &workspace)?;
                 let config = Config {
                     uid: self.uid,
                     idle_ms,
+                    snapshot_ms,
                     runtime: runtime.clone(),
                     ttl_s,
                     source_hash: format!(
@@ -230,6 +232,37 @@ impl Service {
         ensure!(!recovery::abandoned(slot)?, "abandoned");
         let time = gate.admit(generation)?;
         let root = Path::new(slot.root);
+        let mut restored = None;
+        if snapshot::saved(&gate)? {
+            match &action {
+                Action::Run {
+                    id,
+                    tool,
+                    timeout_ms,
+                } => {
+                    execution(*id, *tool, *timeout_ms)?;
+                }
+                Action::Resume {} | Action::Status {} => {}
+                Action::Destroy {} => {
+                    lease::await_removal(gate.stop()?)?;
+                    return Ok(json!({"destroyed":true}));
+                }
+                Action::Suspend {} => {
+                    return Ok(
+                        json!({"generation":generation,"suspended":true,"checkpointed":true}),
+                    );
+                }
+                _ => {}
+            }
+            if matches!(
+                action,
+                Action::Run { .. } | Action::Status {} | Action::Resume {}
+            ) {
+                let start = std::time::Instant::now();
+                gate = snapshot::request(slot, gate)?;
+                restored = Some(start);
+            }
+        }
         match action {
             Action::Heartbeat {} => {
                 gate.lease.renew(&gate.base, time)?;
@@ -239,6 +272,8 @@ impl Service {
                 let mut row = describe(&gate.lease, time);
                 let suspended = idle::marked(&gate)?;
                 row["suspended"] = json!(suspended);
+                row["checkpointed"] = json!(snapshot::saved(&gate)?);
+                row["snapshot_failed"] = json!(gate.base.join("snapshot.failed").try_exists()?);
                 if suspended {
                     return Ok(row);
                 }
@@ -292,10 +327,13 @@ impl Service {
                 Ok(json!({"generation":generation,"suspended":true}))
             }
             Action::Resume {} | Action::Status {} => {
-                let (status, us) = match idle::wake(&gate, slot)? {
+                let (status, mut us) = match idle::wake(&gate, slot)? {
                     Some((out, us)) => (out, Some(us)),
                     None => (job(root, generation, Work::Status)?, None),
                 };
+                if let Some(start) = restored {
+                    us = Some(start.elapsed().as_micros() as u64);
+                }
                 if gate.lease.config.idle_ms.is_some()
                     && (us.is_some() || matches!(action, Action::Resume {}))
                 {

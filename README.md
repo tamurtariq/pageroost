@@ -12,6 +12,8 @@ The long-term goal is a lightweight Linux guest for developers, AI agents and or
 
 **M22 source build** · [Suspend idle guests and resume on demand](docs/m22.md). Supply an optional `idle_ms` when creating an API session. Try `python3 examples/agent/idle.py` with the server above. The VM keeps its memory and releases clean backing-file cache. The Python guest now includes precompiled startup modules.
 
+**M23 source build** · [Checkpoint long-idle agents](docs/m23.md). Add `snapshot_ms` to a suspendable session to save its state and stop Firecracker between jobs. Try `python3 examples/agent/checkpoint.py`. Restoring takes longer than an in-place resume and requires the same Linux boot.
+
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.

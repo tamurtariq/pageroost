@@ -77,6 +77,7 @@ fn renew_is_atomic_and_cannot_resurrect_an_expired_lease() {
         config: Config {
             uid: 1,
             idle_ms: None,
+            snapshot_ms: None,
             runtime: "python".into(),
             ttl_s: 5,
             source_hash: "test".into(),
@@ -118,6 +119,20 @@ fn suspension_must_leave_time_before_expiration() {
     }))
     .unwrap();
     assert_eq!(legacy.idle_ms, None);
+    assert_eq!(legacy.snapshot_ms, None);
+    for (idle, delay, valid) in [
+        (None, None, true),
+        (Some(250), None, true),
+        (None, Some(1000), false),
+        (Some(250), Some(999), false),
+        (Some(1000), Some(1000), false),
+        (Some(250), Some(1000), true),
+        (Some(1000), Some(1999), true),
+        (Some(250), Some(2000), false),
+        (Some(250), Some(u64::MAX), false),
+    ] {
+        assert_eq!(snapshot::validate(idle, delay, 2).is_ok(), valid);
+    }
 }
 
 #[test]
@@ -152,6 +167,7 @@ fn a_lost_resume_reply_is_reconciled_before_removing_intent() {
             ttl_s: 60,
             source_hash: "hash".into(),
             idle_ms: Some(250),
+            snapshot_ms: None,
         },
         generation: "boot".into(),
         name: "agent".into(),

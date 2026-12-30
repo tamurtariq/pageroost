@@ -271,6 +271,9 @@ enum Action {
         id: String,
         #[arg(long)]
         discard: bool,
+        /// Reattach an abandoned, unexpired checkpoint in the foreground.
+        #[arg(long, conflicts_with = "discard")]
+        resume: bool,
     },
     /// Shut down a session and discard its writable disk.
     Destroy {
@@ -445,7 +448,10 @@ impl Jail {
     }
     fn start(&mut self) -> Result<()> {
         let base = Path::new(self.slot.base);
-        let log = File::create_new(base.join("console.log"))?;
+        let log = File::options()
+            .create(true)
+            .append(true)
+            .open(base.join("console.log"))?;
         let mut cmd = Command::new(base.join("bin/jailer"));
         cmd.env_clear()
             .current_dir(base)
@@ -505,13 +511,21 @@ impl Jail {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    fn cleanup(&mut self) -> Result<()> {
+    fn reap(&mut self) -> Result<()> {
         if let Some(child) = self.child.as_mut() {
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }
             child.wait()?;
             self.child = None;
+        }
+        Ok(())
+    }
+    fn cleanup(&mut self) -> Result<()> {
+        self.reap()?;
+        let base = Path::new(self.slot.base);
+        if base.join("checkpoint.json").try_exists()? && !base.join("stopping").try_exists()? {
+            return Ok(());
         }
         if self.owned {
             recovery::remove(self.slot, &self.lease).context("remove owned session")?;
@@ -565,7 +579,12 @@ fn boot(
     }
     let api_ms = start.elapsed().as_secs_f64() * 1000.;
     ensure!(Instant::now() < deadline, "guest boot timeout");
-    configure(root, slot.cid, mode)?;
+    let track = matches!(lifecycle, Lifecycle::Managed(..)) && api::track()?;
+    ensure!(
+        !track || policy == Control::Off,
+        "snapshots require an unmanaged balloon"
+    );
+    configure(root, slot.cid, mode, track)?;
     let hello = loop {
         jail.check()?;
         match request(root, Op::Hello) {
@@ -639,14 +658,12 @@ fn boot(
         lease = api::install(slot, name, &health.boot_id)?;
         sessions::notify_ready()?;
     }
+    if let Some(timer) = lease.take() {
+        return api::supervise(jail, timer, hello.boot_id);
+    }
     if !matches!(lifecycle, Lifecycle::Smoke) {
         while !Path::new(slot.base).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
             jail.check()?;
-            if let Some(timer) = lease.as_mut()
-                && timer.expired(slot)?
-            {
-                break;
-            }
             if let Some(actor) = actor.as_mut() {
                 if let Err(error) = actor.step() {
                     actor.quarantine(&error);
@@ -656,9 +673,6 @@ fn boot(
                 thread::sleep(Duration::from_millis(25));
             }
         }
-    }
-    if lease.is_some() && Path::new(slot.base).join("agent.paused").try_exists()? {
-        api::wake_for_shutdown(slot)?;
     }
     let bye = match actor.as_mut() {
         Some(actor) => actor.shutdown()?,
@@ -940,7 +954,17 @@ pub fn run() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&sessions::inspect(&id)?.1)?
         ),
-        Action::Recover { id, discard } => recovery::recover(&id, discard)?,
+        Action::Recover {
+            id,
+            discard,
+            resume,
+        } => {
+            if resume {
+                recovery::resume(&id)?;
+            } else {
+                recovery::recover(&id, discard)?;
+            }
+        }
         Action::Destroy { id } => {
             sessions::destroy(&id)?;
         }

@@ -28,6 +28,8 @@ pub(super) struct Config {
     pub uid: u32,
     #[serde(default)]
     pub idle_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_ms: Option<u64>,
     pub runtime: String,
     pub ttl_s: u32,
     pub source_hash: String,
@@ -127,6 +129,7 @@ pub(in crate::vm) struct Timer {
     until: u64,
     idle: Option<u64>,
     trimmed: bool,
+    failed: bool,
 }
 
 pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Option<Timer>> {
@@ -159,12 +162,26 @@ pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Optio
         until: lease.until,
         idle,
         trimmed: false,
+        failed: false,
     }))
 }
 
 impl Timer {
-    pub(in crate::vm) fn expired(&mut self, slot: Slot) -> Result<bool> {
-        if Instant::now() < self.next {
+    pub(super) fn parked(lease: &Lease) -> Self {
+        Self {
+            next: Instant::now(),
+            until: lease.until,
+            idle: lease.config.idle_ms,
+            trimmed: true,
+            failed: false,
+        }
+    }
+    pub(super) fn expired(&mut self, jail: &mut super::super::Jail) -> Result<bool> {
+        let slot = jail.slot;
+        if Instant::now() < self.next
+            && (jail.child.is_some()
+                || !Path::new(slot.base).join("restore.request").try_exists()?)
+        {
             return Ok(false);
         }
         self.next =
@@ -176,8 +193,35 @@ impl Timer {
         }
         let gate = Gate::open(slot)?;
         self.until = gate.lease.until;
+        if gate.base.join("stopping").try_exists()? {
+            return Ok(true);
+        }
+        if jail.child.is_none() {
+            if now()? >= self.until {
+                return Ok(true);
+            }
+            super::snapshot::service(jail, &gate)?;
+            return Ok(false);
+        }
         if now()? < self.until {
             if let Some(delay) = self.idle {
+                if !self.failed
+                    && let Some(ms) = gate.lease.config.snapshot_ms
+                    && super::idle::marked(&gate)?
+                    && super::snapshot::due(&gate, ms)?
+                {
+                    if let Err(error) = super::snapshot::save(jail, &gate) {
+                        if super::snapshot::saved(&gate)? {
+                            return Err(error);
+                        }
+                        // Capturing a diff can reset KVM dirty bits even on failure.
+                        // Do not attempt another incremental save on this VM.
+                        self.failed = true;
+                        eprintln!("Disabling snapshots for this lease: {error:#}");
+                        File::create_new(gate.base.join("snapshot.failed"))?;
+                    }
+                    return Ok(false);
+                }
                 match super::idle::tick(&gate, slot, delay) {
                     Ok(wait) => {
                         self.next = Instant::now() + Duration::from_millis(wait.clamp(50, 250));

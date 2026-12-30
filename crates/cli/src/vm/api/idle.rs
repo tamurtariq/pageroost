@@ -39,7 +39,7 @@ pub(super) fn marked(gate: &Gate) -> Result<bool> {
     Ok(gate.base.join("agent.paused").try_exists()?)
 }
 
-fn shed_cache(path: &Path) -> Result<()> {
+pub(super) fn shed_cache(path: &Path) -> Result<()> {
     let file = File::open(path)?;
     file.sync_data()?;
     // SAFETY: advise only this private, opened backing file. The kernel may
