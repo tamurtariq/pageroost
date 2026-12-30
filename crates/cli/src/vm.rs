@@ -1,3 +1,6 @@
+mod doctor;
+mod sessions;
+
 use crate::controller::{Actor, Config, Control, submit};
 use crate::transport::{Mode, configure, job, ready, request, verify};
 use anyhow::{Context, Result, bail, ensure};
@@ -97,10 +100,34 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Start the VM and supervise it in the foreground until destroy or Ctrl-C.
-    Create {
-        #[arg(long, default_value = "m1")]
+    /// Check KVM, systemd, slot availability and guest files without booting.
+    Doctor {
+        /// Guest cache. The ./pageroost launcher supplies this automatically.
+        #[arg(long)]
+        cache: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show named and foreground sessions, including unavailable slots.
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show guest available memory, cache and balloon size.
+    Stats {
         id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a named background coding guest. Without NAME, supervise in the foreground.
+    Create {
+        /// Lowercase letters, digits and hyphens, starting with a letter.
+        #[arg(conflicts_with = "id")]
+        name: Option<String>,
+        /// Explicit foreground slot (m1 through m8, default m1).
+        #[arg(long)]
+        id: Option<String>,
         #[arg(long, value_enum, default_value = "reporting")]
         mode: Mode,
         #[arg(long, value_enum, default_value = "off")]
@@ -139,12 +166,28 @@ enum Action {
         /// Adaptive quiet interval before reclaim (3000..29750 ms).
         #[arg(long)]
         idle_ms: Option<u64>,
-        #[arg(long,default_value=PROFILE)]
-        profile: String,
+        /// Defaults to offline-coding-v1 for named sessions and minimal-v1 otherwise.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Guest cache. The ./pageroost launcher supplies this automatically.
         #[arg(long)]
         cache: PathBuf,
     },
-    /// Run a fixed offline workload inside a live guest.
+    /// Set the example project's numeric value.
+    Edit {
+        id: String,
+        value: u32,
+    },
+    /// Compile the example project in the current session.
+    Build {
+        id: String,
+    },
+    /// Check the binary against the expected value.
+    Test {
+        id: String,
+        value: u32,
+    },
+    /// Run a fixed offline workload inside a live guest and print JSON.
     Exec {
         id: String,
         #[arg(long)]
@@ -176,7 +219,7 @@ enum Action {
         #[arg(default_value = "m1")]
         id: String,
     },
-    /// Ask PID 1 to stop. The foreground supervisor owns cleanup.
+    /// Shut down a session and discard its writable disk.
     Destroy {
         #[arg(default_value = "m1")]
         id: String,
@@ -191,6 +234,25 @@ enum Action {
         #[arg(long, default_value_t=15000, value_parser=clap::value_parser!(u64).range(1..=60000))]
         boot_timeout_ms: u64,
     },
+}
+
+#[cfg(test)]
+#[test]
+fn named_and_foreground_arguments() {
+    use clap::CommandFactory;
+    Cli::command().debug_assert();
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from(
+            ["pageroost", "create", "--cache", "/tmp/test"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    assert!(matches!(parse(&["dev-01"]).unwrap().action,
+        Action::Create{name:Some(n), id:None, mode:Mode::Reporting, policy:Control::Off,..} if n=="dev-01"));
+    assert!(matches!(parse(&["--id","m3"]).unwrap().action,
+        Action::Create{name:None, id:Some(i), ..} if i=="m3"));
+    assert!(parse(&["dev-01", "--id", "m1"]).is_err());
 }
 
 fn sha(path: &Path) -> Result<String> {
@@ -355,10 +417,16 @@ impl Drop for Jail {
     }
 }
 
+enum Lifecycle {
+    Smoke,
+    Foreground,
+    Managed(String),
+}
+
 fn boot(
     jail: &mut Jail,
     cache: &Path,
-    interactive: bool,
+    lifecycle: Lifecycle,
     timeout: Duration,
     profile: &str,
     mode: Mode,
@@ -367,6 +435,9 @@ fn boot(
     let policy = config.policy;
     let slot = jail.slot;
     let root = Path::new(slot.root);
+    if let Lifecycle::Managed(name) = &lifecycle {
+        fs::write(Path::new(slot.base).join("name"), name)?;
+    }
     let expected = jail.prepare(cache)?;
     let start = Instant::now();
     jail.start()?;
@@ -451,7 +522,10 @@ fn boot(
             "cid":slot.cid,"mode":format!("{mode:?}"),"port":pr_protocol::PORT,"api_ms":api_ms,"ready_ms":ready_ms,"vmm_pid":pid,"vmm_uid":slot.uid,"guest":health})
     );
     io::stdout().flush()?;
-    if interactive {
+    if matches!(lifecycle, Lifecycle::Managed(_)) {
+        sessions::notify_ready()?;
+    }
+    if !matches!(lifecycle, Lifecycle::Smoke) {
         while !Path::new(slot.base).join("stopping").exists() && !STOP.load(Ordering::Relaxed) {
             jail.check()?;
             if let Some(actor) = actor.as_mut() {
@@ -474,7 +548,7 @@ fn boot(
 }
 fn session(
     cache: &Path,
-    interactive: bool,
+    lifecycle: Lifecycle,
     timeout: Duration,
     slot: Slot,
     profile: &str,
@@ -482,15 +556,7 @@ fn session(
     config: Config,
 ) -> Result<String> {
     let mut jail = Jail::reserve(slot)?;
-    let result = boot(
-        &mut jail,
-        cache,
-        interactive,
-        timeout,
-        profile,
-        mode,
-        config,
-    );
+    let result = boot(&mut jail, cache, lifecycle, timeout, profile, mode, config);
     if result.is_err()
         && let Ok(log) = fs::read_to_string(Path::new(slot.base).join("console.log"))
     {
@@ -509,8 +575,7 @@ fn session(
     jail.cleanup()?;
     result
 }
-fn inspect(id: &str) -> Result<Reply> {
-    let slot = slot(id)?;
+fn probe_slot(slot: Slot) -> Result<Reply> {
     let root = Path::new(slot.root);
     let previous: Reply =
         serde_json::from_slice(&fs::read(Path::new(slot.base).join("identity"))?)?;
@@ -524,9 +589,10 @@ fn inspect(id: &str) -> Result<Reply> {
     ensure!(reply.boot_id == previous.boot_id, "stale guest");
     Ok(reply)
 }
-fn command(id: &str, action: Work) -> Result<()> {
-    let root = Path::new(slot(id)?.root);
-    let generation = inspect(id)?.boot_id;
+fn dispatch(id: &str, action: Work) -> Result<pr_protocol::Outcome> {
+    let (slot, reply) = sessions::inspect(id)?;
+    let root = Path::new(slot.root);
+    let generation = reply.boot_id;
     let action = match action {
         Work::Exec {
             id: 0,
@@ -547,7 +613,7 @@ fn command(id: &str, action: Work) -> Result<()> {
         }
         other => other,
     };
-    let base = Path::new(slot(id)?.base);
+    let base = Path::new(slot.base);
     let result = if base.join("control.sock").try_exists()?
         && !matches!(action, Work::Status | Work::Cancel { .. })
     {
@@ -555,10 +621,43 @@ fn command(id: &str, action: Work) -> Result<()> {
     } else {
         job(root, &generation, action)?
     };
+    Ok(result)
+}
+
+fn command(id: &str, action: Work) -> Result<()> {
+    let result = dispatch(id, action)?;
     println!("{}", serde_json::to_string(&result)?);
+    check_outcome(&result)
+}
+
+fn example(id: &str, tool: Tool, value: u32) -> Result<()> {
+    let result = dispatch(
+        id,
+        Work::Exec {
+            id: 0,
+            tool,
+            value,
+            timeout_ms: 10_000,
+        },
+    )?;
+    print!("{}", result.stdout);
+    eprint!("{}", result.stderr);
+    check_outcome(&result)?;
+    if tool == Tool::Build {
+        println!(
+            "Built {id} in {:.1} ms (guest time)",
+            result.elapsed_us as f64 / 1000.0
+        );
+    }
+    Ok(())
+}
+
+fn check_outcome(result: &pr_protocol::Outcome) -> Result<()> {
     ensure!(
         result.state == "ok" || (result.state == "exited" && result.exit == Some(0)),
-        "guest command failed"
+        "guest command failed (state {}, exit {:?})",
+        result.state,
+        result.exit
     );
     Ok(())
 }
@@ -568,20 +667,18 @@ pub fn run() -> Result<()> {
     unsafe {
         ensure!(
             libc::geteuid() == 0,
-            "the M1 jailer supervisor requires Linux root"
+            "run the host CLI with sudo or use ./pageroost"
         );
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
-        let uid = match &cli.action {
-            Action::Create { id, .. } => slot(id)?.uid,
-            _ => FIRST.uid,
-        };
-        ensure!(
-            libc::getpwuid(uid).is_null() && libc::getgrgid(uid).is_null(),
-            "reserved M1 UID/GID already allocated"
-        );
     }
     match cli.action {
+        Action::Doctor { cache, json } => doctor::run(&cache, json)?,
+        Action::List { json } => sessions::list(json)?,
+        Action::Stats { id, json } => sessions::stats(&id, json)?,
+        Action::Edit { id, value } => example(&id, Tool::Edit, value)?,
+        Action::Build { id } => example(&id, Tool::Build, 0)?,
+        Action::Test { id, value } => example(&id, Tool::Test, value)?,
         Action::Exec {
             id,
             tool,
@@ -606,6 +703,7 @@ pub fn run() -> Result<()> {
         Action::WaitEnd { id, epoch } => command(&id, Work::WaitEnd { epoch })?,
         Action::Status { id } => command(&id, Work::Status)?,
         Action::Create {
+            name,
             cache,
             profile,
             id,
@@ -622,6 +720,8 @@ pub fn run() -> Result<()> {
             max_balloon_mib,
             idle_ms,
         } => {
+            let profile =
+                profile.unwrap_or_else(|| if name.is_some() { CODING } else { PROFILE }.into());
             ensure!(
                 policy == Control::Off
                     || (profile == CODING
@@ -650,29 +750,37 @@ pub fn run() -> Result<()> {
             config.adaptive_cpu = adaptive_cpu;
             config.isolate_cold_start = isolate_cold_start;
             config.contention_aware = contention_aware;
+            let (slot, lifecycle) = match name {
+                Some(name) => {
+                    sessions::validate(&name)?;
+                    ensure!(
+                        profile == CODING,
+                        "named sessions require the coding profile"
+                    );
+                    match std::env::var("PAGEROOST_MANAGED_SLOT") {
+                        Ok(id) => (slot(&id)?, Lifecycle::Managed(name)),
+                        Err(_) => return sessions::start(&name),
+                    }
+                }
+                None => (slot(id.as_deref().unwrap_or("m1"))?, Lifecycle::Foreground),
+            };
+            sessions::check_uid(slot)?;
             session(
                 &cache,
-                true,
+                lifecycle,
                 Duration::from_secs(15),
-                slot(&id)?,
+                slot,
                 &profile,
                 mode,
                 config,
             )?;
         }
-        Action::Inspect { id } => println!("{}", serde_json::to_string_pretty(&inspect(&id)?)?),
+        Action::Inspect { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&sessions::inspect(&id)?.1)?
+        ),
         Action::Destroy { id } => {
-            inspect(&id)?;
-            let slot = slot(&id)?;
-            File::create_new(Path::new(slot.base).join("stopping"))?;
-            let start = Instant::now();
-            while Path::new(slot.base).exists() {
-                ensure!(
-                    start.elapsed() < Duration::from_secs(7),
-                    "supervisor did not finish shutdown"
-                );
-                thread::sleep(Duration::from_millis(25));
-            }
+            sessions::destroy(&id)?;
         }
         Action::Smoke {
             cache,
@@ -680,11 +788,12 @@ pub fn run() -> Result<()> {
             boot_timeout_ms,
         } => {
             let slot = FIRST;
+            sessions::check_uid(slot)?;
             let mut seen = std::collections::HashSet::new();
             for _ in 0..cycles {
                 let boot_id = session(
                     &cache,
-                    false,
+                    Lifecycle::Smoke,
                     Duration::from_millis(boot_timeout_ms),
                     slot,
                     PROFILE,

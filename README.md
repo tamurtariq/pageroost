@@ -1,8 +1,28 @@
 # PageRoost
 
-**M13 · Adaptive build admission**
+**M14 · Named sessions for the v0.1 developer preview**
 
 PageRoost studies memory use in stateful coding sessions on one Linux/KVM server. A Rust PID 1 runs bounded tools over virtio-vsock. The host supervisor can use declared idle intervals and guest cache telemetry to change the Firecracker balloon target. It checks actual capacity before dispatching work.
+
+## Try a local coding session
+
+Start from a trusted checkout on x86-64 Ubuntu with KVM and systemd. WSL2 requires nested virtualization. Read the [setup and session guide](docs/m14.md) for dependencies, permissions and troubleshooting. Run these commands as your normal user. The launcher calls sudo for host operations.
+
+```bash
+./pageroost init
+./pageroost doctor
+./pageroost create dev-01
+./pageroost edit dev-01 42
+./pageroost build dev-01
+./pageroost test dev-01 42
+./pageroost stats dev-01
+./pageroost list
+./pageroost destroy dev-01
+```
+
+Expect `PASS 42` from the test. Named sessions run in the background, so all commands work in one terminal. The sample uses a bundled, offline C project with a fixed set of tools. **Destroy discards the writable disk.** Use trusted workloads only. Native free-page reporting remains the default.
+
+## Research milestones
 
 [M13](docs/m13.md) adds opt-in `--adaptive-admission` to M12's build gate. Each supervisor estimates contention from recent guest builds and can borrow extra permits after sustained queueing. A four-guest WSL2 check exercised the fourth permit in all five synchronized bursts. The AC comparison against M12, M8 and native reporting is pending.
 
@@ -31,7 +51,7 @@ bash scripts/m4-session.sh m1
 
 In the [WSL2 pilot](docs/m2-results.md), reporting reduced mean host charge by **0.08% for coding alone** and **34.74% with a temporary 768 MiB allocation**. Peak charge barely changed.
 
-## Run a coding session
+## Earlier foreground coding profile
 
 Follow the [M2 build, command and benchmark guide](docs/m2.md). Use the coding image to edit, compile and test a C project, search a 256 MiB corpus and measure host memory. The original M1 smoke test below uses the smaller lifecycle-only image.
 

@@ -15,6 +15,10 @@ check:
     python3 -m unittest discover -s bench/m13
     cargo test --locked -p pr-init --features profile-builds
 
+# Opt-in trusted Linux integration check. Requires a built coding image and idle slots.
+m14-sessions:
+    python3 -I tests/m14/sessions.py
+
 m10-guest:
     bash scripts/m10-build.sh
 

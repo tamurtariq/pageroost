@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Source checkout launcher. Build as the caller, elevate only the host CLI.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+cache="$HOME/.cache/pageroost/v0.1"
+export CARGO_TARGET_DIR="$cache/target"
+bin="$CARGO_TARGET_DIR/release/pageroost"
+
+prerequisites() {
+    if [[ $(uname -sm) != 'Linux x86_64' ]]; then
+        echo 'Use x86-64 Ubuntu with KVM (or WSL2 with nested virtualization).' >&2
+        exit 1
+    fi
+    # An earlier WSL setup may have a private rustup install outside PATH.
+    local previous="$HOME/.cache/pageroost-m0"
+    if ! command -v rustup >/dev/null && [[ -x "$previous/cargo/bin/rustup" && -d "$previous/rust-gnu" ]]; then
+        export CARGO_HOME="${CARGO_HOME:-$previous/cargo}"
+        export RUSTUP_HOME="${RUSTUP_HOME:-$previous/rust-gnu}"
+        export PATH="$CARGO_HOME/bin:$PATH"
+    fi
+    local missing=() tool
+    for tool in rustup cargo gcc make as ld curl tar xz bc bison flex python3 mke2fs e2fsck flock; do
+        command -v "$tool" >/dev/null || missing+=("$tool")
+    done
+    [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
+    [[ -f /usr/include/stdio.h ]] || missing+=(libc6-dev)
+    if (( ${#missing[@]} )); then
+        echo "Missing tools: ${missing[*]}. See docs/m14.md for Ubuntu prerequisites." >&2
+        exit 1
+    fi
+}
+
+case ${1:-help} in
+    init)
+        [[ $# == 1 && $EUID != 0 ]] || { echo 'Run ./pageroost init as your normal user, without arguments.' >&2; exit 2; }
+        prerequisites
+        mkdir -p "$cache"
+        exec 9>"$cache/init.lock"
+        flock -n 9 || { echo 'Another init is running.' >&2; exit 1; }
+        if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
+            rustup target add x86_64-unknown-linux-musl
+        fi
+        PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
+        echo 'Setup complete. Run ./pageroost doctor, then ./pageroost create dev-01.'
+        exit 0
+        ;;
+    help|-h|--help)
+        if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
+        echo 'PageRoost developer preview · trusted local coding sessions'
+        echo '  ./pageroost init             Build the guest and CLI as a normal user'
+        echo '  ./pageroost doctor           Check KVM, systemd and the image'
+        echo '  ./pageroost create dev-01    Start a named background session'
+        echo '  ./pageroost list             Show occupied slots'
+        echo '  ./pageroost edit dev-01 42   Edit the sample project'
+        echo '  ./pageroost build dev-01     Compile it'
+        echo '  ./pageroost test dev-01 42   Check the result'
+        echo '  ./pageroost stats dev-01     Inspect guest memory'
+        echo '  ./pageroost destroy dev-01   Shut down and discard the workspace'
+        [[ -x $bin ]] || exit 0
+        exec "$bin" "${@:-help}"
+        ;;
+esac
+
+if [[ $1 == doctor && ! -x $bin && $EUID != 0 ]]; then
+    prerequisites
+    cargo build --locked --release -p pageroost
+fi
+if [[ ! -x $bin ]]; then
+    echo 'Run ./pageroost init as your normal user first.' >&2
+    exit 1
+fi
+for arg in "$@"; do
+    case "$arg" in --help|-h|--version|-V) exec "$bin" "$@";; esac
+done
+case "$1" in
+    doctor|create)
+        explicit=false
+        profile=false
+        for arg in "$@"; do
+            case "$arg" in
+                --cache|--cache=*) explicit=true;;
+                --profile|--profile=*) profile=true;;
+            esac
+        done
+        if ! $explicit; then
+            set -- "$@" --cache "$cache"
+            if [[ $1 == create && $profile == false ]]; then
+                set -- "$@" --profile offline-coding-v1
+            fi
+        fi
+        ;;
+    destroy)
+        [[ $# -gt 1 ]] || { echo 'Specify a session name or slot to destroy.' >&2; exit 2; }
+        ;;
+esac
+if (( EUID == 0 )); then exec "$bin" "$@"; fi
+exec sudo -- "$bin" "$@"

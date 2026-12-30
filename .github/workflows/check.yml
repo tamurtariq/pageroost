@@ -13,6 +13,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
+      - name: Check the source launcher
+        if: runner.os == 'Linux'
+        run: |
+          bash -n pageroost
+          ./pageroost --help
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
