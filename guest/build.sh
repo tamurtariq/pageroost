@@ -4,12 +4,12 @@ cd "$(dirname "$0")/.."
 cache=${PAGEROOST_CACHE:-$HOME/.cache/pageroost-m1}
 image="$cache/image"
 mkdir -p "$image"
-if [[ ${1:-} != --root-only ]]; then
-    bash guest/kernel/build.sh
-fi
 if [[ ${1:-} == --packaged ]]; then
     tools="$PWD/libexec"
+    install -m644 "$tools"/{vmlinux,kernel.config} "$image/"
+    (cd "$image" && sha256sum -c "$tools/kernel.sha256")
 else
+    if [[ ${1:-} != --root-only ]]; then bash guest/kernel/build.sh; fi
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
     features=()
     if [[ ${PAGEROOST_M10:-0} == 1 ]]; then features=(--features profile-builds); fi

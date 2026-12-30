@@ -1,17 +1,22 @@
 # PageRoost
 
-**v0.1.0 developer preview** · [Download](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.0) · [Installation](docs/install.md) · [Release notes](docs/release-v0.1.0.md) · [MIT license](LICENSE)
+**v0.1.1 developer preview** · [Download](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.1) · [Installation](docs/install.md) · [Release notes](docs/release-v0.1.1.md) · [MIT license](LICENSE)
 
 PageRoost runs your C project in a local Firecracker microVM. Import a directory, compile it and run its tests. The session keeps build outputs between commands and discards its private disk when you destroy it. A Rust PID 1 runs bounded tools over virtio-vsock.
 
 ## Try a local coding session
 
-Use x86-64 Ubuntu with KVM, systemd and sudo. WSL2 requires nested virtualization. Follow the [install guide](docs/install.md) to verify the Linux archive and run `bash install.sh` as a normal user. The package includes prebuilt Rust tools and builds the guest locally. First setup needs internet access and a C toolchain.
+Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.
+
+```bash
+curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.1.1/get-pageroost.sh | bash
+```
+
+The package includes a prebuilt guest kernel and Rust tools. After installation, run the example.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-pageroost doctor
-pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.0/examples/vector"
+pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.1/examples/vector"
 pageroost build demo
 pageroost test demo
 pageroost stats demo

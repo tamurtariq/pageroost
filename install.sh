@@ -10,13 +10,17 @@ cd "$(dirname "$(realpath "$0")")"
 }
 sha256sum --check --quiet PACKAGE.sha256
 parent="$HOME/.local/share/pageroost"
-dest="$parent/0.1.0"
+dest="$parent/0.1.1"
 link="$HOME/.local/bin/pageroost"
+old="$parent/0.1.0/pageroost"
+upgrade=false
 if [[ -e "$link" || -L "$link" ]]; then
-    [[ -L "$link" && $(readlink "$link") == "$dest/pageroost" ]] || {
+    if [[ -L "$link" && $(readlink "$link") == "$old" && -f "$old" && -O "$old" ]]; then
+        upgrade=true
+    elif [[ ! -L "$link" || $(readlink "$link") != "$dest/pageroost" ]]; then
         echo "Refusing to replace $link" >&2
         exit 1
-    }
+    fi
 fi
 mkdir -p -m700 "$parent" "$HOME/.local/bin"
 exec 8>"$parent/.install.lock"
@@ -43,5 +47,10 @@ else
     trap - EXIT
 fi
 "$dest/pageroost" init
-if [[ ! -L $link ]]; then ln -sT "$dest/pageroost" "$link"; fi
-echo "Installed $link. Run $link doctor."
+if $upgrade; then
+    [[ -L "$link" && $(readlink "$link") == "$old" ]] || exit 1
+    ln -sfT "$dest/pageroost" "$link"
+elif [[ ! -L $link ]]; then
+    ln -sT "$dest/pageroost" "$link"
+fi
+echo "Installed $link"

@@ -9,7 +9,7 @@ packaged=false
 if [[ -f "$checkout/PACKAGE.sha256" ]]; then
     packaged=true
     bin="$checkout/libexec/pageroost"
-    cache="$HOME/.cache/pageroost/v0.1.0"
+    cache="$HOME/.cache/pageroost/v0.1.1"
 fi
 
 prerequisites() {
@@ -25,12 +25,14 @@ prerequisites() {
         export PATH="$CARGO_HOME/bin:$PATH"
     fi
     local missing=() tool
-    local tools=(gcc make as ld strip objcopy curl tar xz bc bison flex python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib)
-    if ! $packaged; then tools+=(rustup cargo); fi
+    local tools=(gcc make as ld strip curl tar python3 mke2fs e2fsck flock dpkg-query dash awk ar ranlib)
+    if ! $packaged; then
+        tools+=(rustup cargo objcopy xz bc bison flex)
+        [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
+    fi
     for tool in "${tools[@]}"; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
-    [[ -f /usr/include/libelf.h ]] || missing+=(libelf-dev)
     [[ -f /usr/include/stdio.h ]] || missing+=(libc6-dev)
     [[ -f /usr/include/linux/version.h ]] || missing+=(linux-libc-dev)
     if (( ${#missing[@]} )); then
@@ -49,6 +51,7 @@ case ${1:-help} in
         flock -n 9 || { echo 'Another init is running.' >&2; exit 1; }
         if $packaged; then
             sha256sum --check --quiet PACKAGE.sha256
+            echo 'Using the verified prebuilt Linux guest kernel.'
             export PAGEROOST_CACHE="$cache" PAGEROOST_CODING=1 PAGEROOST_M3=1
             export PAGEROOST_M10=1 PAGEROOST_WORKSPACES=1
             bash scripts/firecracker.sh
@@ -59,12 +62,12 @@ case ${1:-help} in
             fi
             PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
         fi
-        echo "Setup complete. Run $0 doctor, then $0 create dev-01."
+        if ! $packaged; then echo "Setup complete. Run $0 doctor, then $0 create dev-01."; fi
         exit 0
         ;;
     help|-h|--help)
         if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
-        echo 'PageRoost v0.1.0 developer preview · trusted local coding sessions'
+        echo 'PageRoost v0.1.1 developer preview · trusted local coding sessions'
         echo '  ./pageroost init             Prepare the guest as a normal user'
         echo '  ./pageroost doctor           Check KVM, systemd and the image'
         echo '  ./pageroost create dev-01    Start a named background session'

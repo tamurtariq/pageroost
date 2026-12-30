@@ -20,7 +20,7 @@ class Install(unittest.TestCase):
         self.src = Path(tmp.name) / "release"
         (self.src / "libexec").mkdir(parents=True)
         self.link = self.home / ".local/bin/pageroost"
-        self.dest = self.home / ".local/share/pageroost/0.1.0"
+        self.dest = self.home / ".local/share/pageroost/0.1.1"
         shutil.copy(ROOT / "install.sh", self.src)
         for name in ("pageroost", "libexec/pageroost"):
             p = self.src / name
@@ -70,6 +70,21 @@ class Install(unittest.TestCase):
         marker.unlink()
         self.install()
         self.assertTrue(self.link.is_symlink())
+
+    def test_upgrade_switches_only_after_success(self):
+        old = self.dest.parent / "0.1.0/pageroost"
+        old.parent.mkdir(parents=True)
+        old.write_text("previous")
+        self.link.parent.mkdir(parents=True)
+        self.link.symlink_to(old)
+        marker = self.home / "fail"
+        marker.touch()
+        self.install(False)
+        self.assertEqual(self.link.resolve(), old)
+        marker.unlink()
+        self.install()
+        self.assertEqual(self.link.resolve(), self.dest / "pageroost")
+        self.assertEqual(old.read_text(), "previous")
 
     def test_source_needs_source_launcher(self):
         self.manifest.unlink()
