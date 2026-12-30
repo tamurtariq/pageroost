@@ -23,6 +23,7 @@ Expect `PASS vector length`. Use only trusted local projects. Destroy discards t
 ## Changes since v0.1.0
 
 * The Linux package includes the prebuilt Linux 6.12.123 guest kernel, its configuration and the static Rust tools. First setup skips the kernel download and build. The guest C toolchain and disk are assembled locally.
+* Workspace images now mirror Ubuntu's `/lib` link to `/usr/lib`, so GCC on Ubuntu 24.04 can resolve the math library dependencies.
 * Finish existing sessions before upgrading. The installer keeps the v0.1.0 files and changes its launcher link only after guest setup succeeds. It refuses to overwrite unrelated commands.
 * Native free-page reporting remains the default. No scheduling or guest resource limits changed.
 

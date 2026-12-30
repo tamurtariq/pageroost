@@ -29,6 +29,12 @@ if [[ ${PAGEROOST_CODING:-0} == 1 ]]; then
     size=352M
     install -m755 "$tools/pr-tool" "$root/sbin/pr-tool"
     strip "$root/sbin/pr-tool"
+    # Ubuntu's linker scripts can use either /lib or /usr/lib. Merge them
+    # before ldd and the development package populate the workspace image.
+    if [[ ${PAGEROOST_WORKSPACES:-0} == 1 ]]; then
+        mkdir -p "$root/usr/lib"
+        ln -s usr/lib "$root/lib"
+    fi
     bash bench/fixtures/m2/bundle.sh "$root" "$image"
     if [[ ${PAGEROOST_WORKSPACES:-0} == 1 ]]; then
         size=448M
