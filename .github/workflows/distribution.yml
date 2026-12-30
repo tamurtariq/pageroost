@@ -30,6 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/check-crates.sh
+      - run: bash scripts/check-host-package.sh target/debug/pageroost
 
   nix:
     runs-on: ubuntu-24.04
@@ -43,4 +44,5 @@ jobs:
       - run: |
           nix build --no-update-lock-file -L
           ./result/bin/pageroost --version
+          bash scripts/check-host-package.sh ./result/bin/pageroost
           nix develop --no-update-lock-file -c bash -c 'cargo --version && rustc --version && cargo test --locked -p pageroost'

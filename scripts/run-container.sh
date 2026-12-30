@@ -2,7 +2,9 @@
 # Trusted local projects only. The jailer needs a private mount namespace.
 set -euo pipefail
 image=${PAGEROOST_IMAGE:-ghcr.io/tamurtariq/pageroost:0.1.1}
+profile=$(dirname "$(realpath "$0")")/../docker/seccomp.json
 args=(--rm --network none --device /dev/kvm --cap-add SYS_ADMIN
+      --security-opt "seccomp=$profile"
       --memory 2560m --memory-swap 2560m --pids-limit 96 --stop-timeout 20)
 security=$(docker info --format '{{json .SecurityOptions}}')
 if [[ $security == *apparmor* ]]; then
