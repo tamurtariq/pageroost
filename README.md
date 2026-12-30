@@ -28,6 +28,17 @@ Expect `PASS vector length`. Substitute your own project directory for the examp
 
 Use **trusted projects only**. Recipes execute in the guest. Import takes a one-time copy, so changes stay in the guest until destroy discards the writable disk. Native free-page reporting is the default. Omit `--workspace` for the [bundled coding exercise](docs/m14.md).
 
+## Docker, Nix and Cargo
+
+For one disposable build on x86-64 Linux, see the [Docker setup and permissions](docs/m19.md#one-disposable-build-with-docker). The helper supplies `--device /dev/kvm`, `SYS_ADMIN`, a scoped seccomp profile and a read-only project mount. Review and load the supplied AppArmor profile on AppArmor hosts first. Use only trusted code on a dedicated development host.
+
+```bash
+docker build -t pageroost:local .
+PAGEROOST_IMAGE=pageroost:local bash scripts/run-container.sh ./examples/vector
+```
+
+The [distribution guide](docs/m19.md) covers the GHCR tag `ghcr.io/tamurtariq/pageroost:0.1.1`, `nix build`, `nix develop` and the crates.io dry run. Nix and Cargo build the host CLI. The Ubuntu installer provides the guest files needed for persistent sessions.
+
 ## Recover after a crash
 
 Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.

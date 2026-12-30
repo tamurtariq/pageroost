@@ -1,7 +1,5 @@
 name: Distribution QA
 on:
-  push:
-    branches: [m19-distribution]
   workflow_dispatch:
     inputs:
       publish:
