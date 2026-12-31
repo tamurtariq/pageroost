@@ -1,10 +1,10 @@
 # PageRoost
 
-[![Rust checks](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml) [![Developer preview](https://img.shields.io/badge/preview-v0.1.3-blue)](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.3) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Rust checks](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml) [![Developer preview v0.1.3](docs/assets/preview.svg)](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.3) [![MIT license](docs/assets/license.svg)](LICENSE)
 
 **Keep a coding agent’s workspace alive between tool calls.** PageRoost runs trusted projects in local Firecracker microVMs. An agent can build a project, wait for a model response or human review, then run tests against the same files without starting over.
 
-[Project page](https://tools.foviq.com/open-source/pageroost/) · [Install](docs/install.md) · [Agent API](docs/m21.md) · [Benchmarks](docs/benchmarks.md) · [Release notes](docs/release-v0.1.3.md) · [MIT](LICENSE)
+[Install v0.1.3](docs/install.md) · [Agent API](docs/m21.md) · [Benchmarks](docs/benchmarks.md) · [Release notes](docs/release-v0.1.3.md) · [Project page on tools.foviq.com](https://tools.foviq.com/open-source/pageroost/)
 
 The host runs the model and orchestrator. Each offline Linux guest runs a Rust PID 1 and one [runtime profile](docs/m20.md) for C, C++, Python or shell/Make. Choose how much memory to keep while the agent waits.
 
@@ -13,6 +13,10 @@ Warm -- idle_ms --> Suspend -- snapshot_ms --> Checkpoint
   ^                    |                            |
   +----- next build, test or explicit resume --------+
 ```
+
+![Four Python sessions use 864.6 MiB after build, 44.1 MiB when checkpointed and 477.7 MiB after all four tests pass.](docs/assets/agent-lifecycle.gif)
+
+[Static results and measurement details](docs/benchmarks.md#four-python-sessions-on-v013) · 20-second replay of one WSL2 run. The total includes file cache across all four session cgroups.
 
 | Agent API policy | What happens between calls | When to use it |
 | --- | --- | --- |
@@ -106,5 +110,7 @@ When several parked agents return together, [M29 restore scheduling](docs/m29.md
 Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remote guest tests on x86-64 Linux with KVM. The [Claude review brief and report template](docs/claude-macbook-review.md) lists the evidence to return.
 
 ## Contributing
+
+See the [v0.2 plan for workspace export and MCP](docs/v0.2-plan.md). Both features are proposals.
 
 Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.

@@ -139,3 +139,18 @@ These boundaries describe the initial research plan. The [current preview](../RE
 One x86-64 Linux host, trusted benchmark fixtures, no guest network, one command at a time per VM. Keep unmodified Firecracker and a supported Linux guest. The host runs the agent loop or trace player. The VM keeps the repository, processes and cache alive. Host cgroups bound resource use.
 
 Snapshots, live cloning, custom kernel patches, GPU access, distributed placement, untrusted public workloads and SDKs wait until the experiment justifies them. A concurrency result alone establishes neither production isolation nor multi-tenant readiness.
+
+## Four Python sessions on v0.1.3
+
+The README animation replays samples from the public v0.1.3 Linux archive on Ubuntu 24.04.4 under WSL2. It holds the opening, parked and final frames for readability. The clock shows elapsed time since all builds returned. Session labels are aliases. This is a terminal-style rendering of measurements, not a CLI command.
+
+| Seconds | State | Four sessions combined |
+| ---: | --- | ---: |
+| 0.008 | Four Python builds passed | 864.6 MiB |
+| 5.908 | Suspended | 347.7 MiB |
+| 11.374 | Checkpointed | 44.1 MiB |
+| 11.921 | All four tests passed after wake | 477.7 MiB |
+
+To repeat, start the [local API](install.md#add-runtimes-and-connect-an-agent) with the examples directory as the workspace root on an empty host. Create four Python sessions with workspace `python`, `ttl_s=150`, `idle_ms=5000` and `snapshot_ms=10000`. Build concurrently with job ID 1. Poll session stats and read `/sys/fs/cgroup/system.slice/pageroost-mN.service/memory.current` for slots 1 through 4 about every 150 ms. Sum the bytes and divide by 1,048,576. After all four park, wait 600 ms and run test ID 2 concurrently. Check each exit code and boot identity, then destroy the sessions.
+
+This sum includes charged file cache. It excludes disk space and host work outside the four session cgroups. These are point samples from a single run with no control arm. The M23 study used a separate measurement setup.
