@@ -2,6 +2,7 @@
 //! Only the supervisor starts or reaps Firecracker. The API requests a wake
 //! under the session gate, then releases it while the supervisor does I/O.
 mod hints;
+mod readers;
 mod sparse;
 mod wait;
 use super::{
@@ -238,6 +239,10 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
             fs::remove_file(path)?;
         }
     }
+    let queued = Instant::now();
+    let permit = readers::acquire();
+    let wait = queued.elapsed();
+    g.admit(&g.lease.generation)?;
     if let Some(hints) = &cache.hints {
         // Submit advisory reads alongside the jailer's ownership syncs.
         // Thread creation failure falls back to ordinary demand paging.
@@ -260,6 +265,9 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         "restore privilege drop failed"
     );
     transport::restore(root)?;
+    let fallback = permit.is_none();
+    drop(permit);
+    let loaded = queued.elapsed();
     let deadline = Instant::now() + Duration::from_secs(4);
     let status = loop {
         match job(root, &g.lease.generation, Work::Status) {
@@ -276,6 +284,12 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         "resume_unverified"
     );
     idle::touch(&g.flight()?)?;
+    eprintln!(
+        "Restore queue_us={} load_us={} guest_us={} fallback={fallback}",
+        wait.as_micros(),
+        loaded.saturating_sub(wait).as_micros(),
+        queued.elapsed().saturating_sub(loaded).as_micros()
+    );
     Ok(())
 }
 

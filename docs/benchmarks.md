@@ -2,6 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
+| [M29](m29.md) · source experiment | Eight simultaneous restores after 12 seconds and independent agent arrivals | Synchronized p99 resume fell from 648 to 288 ms versus M28. Pooled mean memory stayed within 1 MiB. Synchronized first-test p99 rose to 1,064 ms. |
 | [M28](m28.md) · source experiment | Eight sessions, burst and independent arrivals on WSL2 | Compared with M27, shorter delays reduced mean memory 20.6% but increased writes per job 33.2% and p99 resume from 414 to 606 ms. |
 | [M27](m27.md) · source experiment | Mixed idle intervals with four and eight sessions on WSL2 | At eight, adaptive timing cut writes 29% but raised mean memory 29% and resume p99 from 407 to 473 ms. Remains opt-in. |
 | [M26](m26.md) · source experiment | Four and eight sessions on WSL2 | Eight-session p99 resume fell from 3,129 ms on M25 to 1,013 ms with zero limit events. M24 resumed faster at 477 ms and hit the limit. |
@@ -23,7 +24,7 @@ Each row compares controls from the same study. Fleet size, fixtures, idle windo
 | Transport and scheduling | [M7 vsock](m7.md) · [M8 CPU placement](m8.md) · [M9 adaptive placement](m9.md) · [M10 guest profiling](m10.md) · [M11 host profiling](m11.md) · [M12 staggering](m12.md) · [M13 admission](m13.md) |
 | Developer preview | [M14 sessions](m14.md) · [M15 imports](m15.md) · [M16 recovery](m16.md) · [M17 packaging](m17.md) · [M18 bootstrap](m18.md) · [M19 distribution](m19.md) |
 | Agent lifecycle | [M20 guest profiles](m20.md) · [M21 agent API](m21.md) · [M22 suspension](m22.md) · [M23 checkpoints](m23.md) |
-| Source experiments after v0.1.2 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) · [M26 restore latency](m26.md) · [M27 adaptive lifecycle](m27.md) · [M28 bounded delays](m28.md) |
+| Source experiments after v0.1.2 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) · [M26 restore latency](m26.md) · [M27 adaptive lifecycle](m27.md) · [M28 bounded delays](m28.md) · [M29 concurrent restores](m29.md) |
 
 ## Research milestones
 

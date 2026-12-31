@@ -69,7 +69,7 @@ pub(super) fn available() -> Option<u64> {
     )
 }
 
-fn lock(path: &Path) -> Result<Option<File>> {
+pub(super) fn lock(path: &Path) -> Result<Option<File>> {
     let file = File::options()
         .create(true)
         .truncate(false)

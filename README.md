@@ -93,6 +93,8 @@ In the [v0.1.2 four-session WSL2 study](docs/m23.md#wsl2-ac-benchmark-december-3
 
 See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. The published preview uses M23. In a source checkout, [M28 adaptive timing](docs/m28.md) can briefly defer a checkpoint when another tool call is likely and enough memory is available.
 
+When several parked agents return together, [M29 restore scheduling](docs/m29.md) spreads out concurrent snapshot loads. See the study for eight-session latency, memory and I/O measurements.
+
 ## Reviewing from a MacBook
 
 Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remote guest tests on x86-64 Linux with KVM. The [Claude review brief and report template](docs/claude-macbook-review.md) lists the evidence to return.
