@@ -4,6 +4,7 @@ mod idle;
 mod lease;
 mod server;
 mod snapshot;
+mod writers;
 pub(super) use snapshot::{resume, supervise, track};
 #[cfg(test)]
 mod tests;

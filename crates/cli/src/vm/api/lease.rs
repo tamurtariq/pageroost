@@ -218,6 +218,17 @@ impl Timer {
                     && super::idle::marked(&gate)?
                     && super::snapshot::due(&gate, ms)?
                 {
+                    // On contention return to the supervisor loop. The next tick
+                    // rechecks activity, lease and pause state under a fresh gate.
+                    let _writer = match super::writers::acquire() {
+                        Ok(Some(permit)) => permit,
+                        Ok(None) => return Ok(false),
+                        Err(error) => {
+                            eprintln!("Deferring checkpoint admission: {error:#}");
+                            self.next = Instant::now() + Duration::from_secs(1);
+                            return Ok(false);
+                        }
+                    };
                     if let Err(error) = super::snapshot::save(jail, &gate, &mut self.cache) {
                         if super::snapshot::saved(&gate)? {
                             return Err(error);
