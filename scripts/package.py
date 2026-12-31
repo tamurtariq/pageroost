@@ -35,6 +35,32 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def release_paths(work, home, cargo):
+    # rustc picks the last matching rule. Keep the registry independent of
+    # HOME, including when Cargo resolves a symlink to an external cache.
+    paths = {}
+    for root, label in ((home, "/home/build"), (cargo / "registry", "/cargo/registry"),
+                        (Path(work), "/build")):
+        for path in (root.absolute(), root.resolve()):
+            paths[path] = label
+    return dict(sorted(paths.items(), key=lambda item: len(item[0].parts)))
+
+
+def build_flags(paths):
+    # Cargo's encoded form preserves whitespace in a build or cache path.
+    return "\x1f".join(f"--remap-path-prefix={src}={dest}" for src, dest in paths.items())
+
+
+def check_paths(binary, paths):
+    data = binary.read_bytes()
+    for src in paths:
+        # Canonical output prefixes can themselves be real directory names.
+        if any(Path(dest).is_relative_to(src) for dest in paths.values()):
+            continue
+        if os.fsencode(src) + b"/" in data:
+            raise ValueError(f"Local build path in {binary.name}: {src}")
+
+
 def notices(dest, musl):
     dest.mkdir()
     doc = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust"
@@ -177,7 +203,11 @@ def main():
         os.chdir(tree)
         os.environ["CARGO_TARGET_DIR"] = str(Path(work) / "target")
         os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] = "rust-lld"
-        os.environ["RUSTFLAGS"] = f"--remap-path-prefix={work}=/build --remap-path-prefix={Path.home()}=/home/build"
+        home = Path.home()
+        cargo = Path(os.environ.get("CARGO_HOME") or home / ".cargo")
+        paths = release_paths(work, home, cargo)
+        os.environ.pop("RUSTFLAGS", None)
+        os.environ["CARGO_ENCODED_RUSTFLAGS"] = build_flags(paths)
         subprocess.run(["cargo", "build", "--locked", "--release", "--target", TARGET,
                         "--bins", "-p", "pageroost", "-p", "pr-init",
                         "--features", "pr-init/profile-builds"], check=True)
@@ -186,6 +216,7 @@ def main():
         for tool in ("pageroost", "pr-init", "pr-tool"):
             binary = Path(work) / "target" / TARGET / "release" / tool
             subprocess.run(["install", "-m755", "-s", binary, tools / tool], check=True)
+            check_paths(tools / tool, paths)
         if output(tools / "pageroost", "--version") != f"pageroost {version} ({revision})":
             raise ValueError("release version mismatch")
         notices(tree / "third-party", musl)

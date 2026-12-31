@@ -37,6 +37,27 @@ class Package(unittest.TestCase):
                 entry.size = 1
                 archive.addfile(entry, io.BytesIO(b"x"))
 
+    def test_release_remaps_nested_external_and_linked_cargo_caches(self):
+        home = self.top / "build user"
+        home.mkdir()
+        external = self.top / "external cache"
+        external.mkdir()
+        linked = home / ".cargo"
+        linked.symlink_to(external, target_is_directory=True)
+        for cargo in (home / "custom", external, linked):
+            paths = package.release_paths(home / "tmp", home, cargo)
+            flags = package.build_flags(paths).split("\x1f")
+            self.assertEqual(flags[0], f"--remap-path-prefix={home}=/home/build")
+            for root in (cargo, cargo.resolve()):
+                self.assertIn(f"--remap-path-prefix={root}/registry=/cargo/registry", flags)
+            self.assertIn(f"--remap-path-prefix={home}/tmp=/build", flags)
+            binary = self.tools / "pageroost"
+            binary.write_bytes(f"{cargo.resolve()}/registry/src/crate/lib.rs".encode())
+            with self.assertRaisesRegex(ValueError, "Local build path"):
+                package.check_paths(binary, paths)
+            binary.write_bytes(b"/cargo/registry/src/crate/lib.rs\0/build/src/main.rs")
+            package.check_paths(binary, paths)
+
     def test_rejects_wrong_source_and_kernel(self):
         with self.assertRaisesRegex(ValueError, "source digest"):
             package.guest_kernel(self.cache, self.tree, self.out)
