@@ -74,6 +74,28 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    // The marker belongs to this pause and is removed on wake. Reserve a
+    // small fixed field so a low-space deferral needs no new directory entry.
+    pub fn deferral(&self) -> Result<Option<String>> {
+        let reason = fs::read_to_string(self.base.join("agent.paused"))?;
+        Ok((!reason.trim().is_empty()).then(|| reason.trim().to_owned()))
+    }
+
+    pub fn defer(&self, reason: &str) {
+        let update = || -> Result<()> {
+            if self.deferral()?.as_deref() != Some(reason) {
+                let mut f = File::options()
+                    .write(true)
+                    .open(self.base.join("agent.paused"))?;
+                f.write_all(format!("{reason:<32}").as_bytes())?;
+            }
+            Ok(())
+        };
+        if let Err(e) = update() {
+            eprintln!("Cannot record checkpoint deferral: {e:#}");
+        }
+    }
+
     pub fn open(slot: Slot) -> Result<Self> {
         let dir = File::open(slot.base)?;
         let base = Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string());
@@ -231,15 +253,26 @@ impl Timer {
                         elapsed < ms
                     };
                     if defer {
+                        if elapsed >= ms {
+                            gate.defer(self.lifecycle.reason());
+                        }
                         self.next = Instant::now() + Duration::from_millis(250);
                         return Ok(false);
                     }
                     // On contention return to the supervisor loop. The next tick
                     // rechecks activity, lease and pause state under a fresh gate.
-                    let _writer = match super::writers::acquire() {
+                    let _writer = match super::writers::acquire(jail) {
                         Ok(Some(permit)) => permit,
-                        Ok(None) => return Ok(false),
+                        Ok(None) => {
+                            gate.defer("writer_busy");
+                            return Ok(false);
+                        }
                         Err(error) => {
+                            gate.defer(if error.is::<super::writers::InsufficientSpace>() {
+                                "insufficient_space"
+                            } else {
+                                "admission_error"
+                            });
                             eprintln!("Deferring checkpoint admission: {error:#}");
                             self.next = Instant::now() + Duration::from_secs(1);
                             return Ok(false);
@@ -249,6 +282,7 @@ impl Timer {
                     match super::snapshot::save(jail, &gate, &mut self.cache) {
                         Ok(()) => {}
                         Err(SaveError::BeforeCapture(error)) => {
+                            gate.defer("preparation_failed");
                             eprintln!("Deferring checkpoint before capture: {error:#}");
                             self.next = Instant::now() + Duration::from_secs(1);
                         }

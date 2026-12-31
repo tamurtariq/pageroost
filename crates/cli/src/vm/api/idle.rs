@@ -66,7 +66,11 @@ pub(super) fn suspend(gate: &Gate, slot: Slot) -> Result<()> {
     gate.admit(&gate.lease.generation)?;
     // Intent precedes the mutation. A reconnect checks actual VMM state, then
     // confirms the boot ID over a new vsock before clearing this marker.
-    File::create_new(gate.base.join("agent.paused"))?;
+    let marker = File::create_new(gate.base.join("agent.paused"))?;
+    if gate.lease.config.snapshot_ms.is_some() {
+        // Best effort. A telemetry failure must not block suspension.
+        let _ = marker.write_all_at(&[b' '; 32], 0);
+    }
     if let Err(e) = transport::pause(&root, true) {
         wake(gate, slot)?;
         return Err(e);

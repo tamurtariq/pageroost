@@ -91,6 +91,41 @@ def guest_kernel(cache, tree, out):
     return published
 
 
+KVM_CASES = ("revision", "restore", "terminal", "manifest", "low", "before", "full")
+
+
+def prepare_kvm(tree, cache, kernel_cache):
+    profile = cache / "runtimes/python"
+    profile.mkdir(parents=True)
+    if (kernel_cache / "fc.tgz").is_file():
+        shutil.copyfile(kernel_cache / "fc.tgz", profile / "fc.tgz")
+    env = dict(os.environ, PAGEROOST_CACHE=str(profile), PAGEROOST_RUNTIME="python",
+               PAGEROOST_CODING="1", PAGEROOST_M3="1", PAGEROOST_M10="1",
+               PAGEROOST_WORKSPACES="1")
+    subprocess.run(["bash", "scripts/firecracker.sh"], cwd=tree, env=env, check=True)
+    subprocess.run(["bash", "guest/build.sh", "--packaged"], cwd=tree, env=env, check=True)
+
+
+def kvm_receipt(tree, cache, revision):
+    cli = tree / "libexec/pageroost"
+    image = cache / "runtimes/python/image"
+    if (image / "source-revision").read_text().strip() != revision:
+        raise ValueError("wrong KVM candidate revision")
+    # Run from the trusted checkout so the unprivileged fixture importer
+    # can read its inputs even if the staging directory is private.
+    prefix = ["sudo"] if os.geteuid() else []
+    run = subprocess.run([*prefix, "bash", "tests/review_m27/kvm.sh", cli, cache],
+                         cwd=ROOT, text=True, stdout=subprocess.PIPE)
+    print(run.stdout, end="")
+    run.check_returncode()
+    passed = [line for line in run.stdout.splitlines() if line.startswith("PASS ")]
+    if passed != [f"PASS {case}" for case in KVM_CASES]:
+        raise ValueError("incomplete KVM regression suite")
+    return (f"revision {revision}\nhost {os.uname().release}\n"
+            f"cli_sha256 {digest(cli)}\nrootfs_sha256 {digest(image / 'rootfs.ext4')}\n"
+            + "\n".join(passed) + "\n")
+
+
 def installer(template, out, version, package):
     text = template.read_text().replace("@VERSION@", version).replace("@DIGEST@", digest(package))
     script = out / "get-pageroost.sh"
@@ -129,10 +164,11 @@ def main():
     epoch = int(output("git", "show", "-s", "--format=%ct", revision))
     version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
     name = f"pageroost-{version}"
-    out.mkdir(parents=True, exist_ok=False)
+    if out.exists():
+        raise FileExistsError(out)
     with tempfile.TemporaryDirectory() as work:
         tree = Path(work) / name
-        source = out / f"{name}-source.tar.gz"
+        source = Path(work) / f"{name}-source.tar.gz"
         subprocess.run(["git", "archive", "--format=tar.gz", f"--prefix={name}/",
                         "-o", source, revision], check=True)
         with tarfile.open(source) as tar:
@@ -152,15 +188,23 @@ def main():
         if output(tools / "pageroost", "--version") != f"pageroost {version} ({revision})":
             raise ValueError("release version mismatch")
         notices(tree / "third-party", musl)
-        linux = guest_kernel(kernel_cache, tree, out)
+        linux = guest_kernel(kernel_cache, tree, Path(work))
         (tree / "REVISION").write_text(revision + "\n")
+        cache = Path(work) / "kvm"
+        prepare_kvm(tree, cache, kernel_cache)
+        receipt = kvm_receipt(tree, cache, revision)
+        out.mkdir(parents=True, exist_ok=False)
+        results = out / "KVM-RESULTS.txt"
+        results.write_text(receipt)
+        source = Path(shutil.move(source, out / source.name))
+        linux = Path(shutil.move(linux, out / linux.name))
         files = [p for p in tree.rglob("*") if p.is_file()]
         (tree / "PACKAGE.sha256").write_text(inventory(tree, files))
         package = out / f"{name}-linux-x86_64.tar.gz"
         pack(tree, package, epoch)
         bootstrap = installer(tree / "scripts/get-pageroost.sh", out, version, package)
         os.chdir(ROOT)
-    sums = inventory(out, [package, source, bootstrap, linux])
+    sums = inventory(out, [package, source, bootstrap, linux, results])
     (out / "SHA256SUMS").write_text(sums)
     print(sums, end="")
 

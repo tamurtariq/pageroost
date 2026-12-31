@@ -92,6 +92,9 @@ fn stamp(path: &Path) -> Result<Value> {
 #[derive(Default)]
 pub(super) struct Cache {
     undo: Option<rollback::Undo>,
+    // Verified bytes, pending atomic publication. Never launch against an
+    // old work stamp, even if the last rename succeeded but dir sync failed.
+    pending: Option<Value>,
     executables: Option<[Value; 2]>,
     root_image: Option<(Value, String)>,
     hints: Option<hints::Hints>,
@@ -188,9 +191,16 @@ fn manifest(g: &Gate, s: Slot, version: u64, cache: &mut Cache) -> Result<Value>
 fn publish(g: &Gate, data: &Value) -> Result<()> {
     let tmp = g.base.join("checkpoint.new");
     let mut out = File::create_new(&tmp)?;
-    out.write_all(&serde_json::to_vec(data)?)?;
-    out.sync_all()?;
-    fs::rename(tmp, g.base.join(COMMIT))?;
+    let mut write = || -> Result<()> {
+        out.write_all(&serde_json::to_vec(data)?)?;
+        out.sync_all()?;
+        fs::rename(&tmp, g.base.join(COMMIT))?;
+        Ok(())
+    };
+    if let Err(e) = write() {
+        fs::remove_file(tmp)?;
+        return Err(e);
+    }
     File::open(&g.base)?.sync_all()?;
     Ok(())
 }
@@ -342,17 +352,49 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     if !g.base.join(REQUEST).try_exists()? {
         return Ok(());
     }
+    if let Some(data) = &cache.pending {
+        // A failed publish can outlive the original request. Recheck every
+        // backing file before retrying, even under continuous supervision.
+        let verified = manifest(g, j.slot, version(data)?, &mut Cache::default());
+        match verified {
+            Ok(actual) if actual == *data => {}
+            Ok(_) => {
+                invalidate(j, g, cache)?;
+                fs::remove_file(g.base.join(REQUEST))?;
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Cannot recheck pending rollback: {e:#}");
+                fs::remove_file(g.base.join(REQUEST))?;
+                return Ok(());
+            }
+        }
+        if !publish_pending(g, cache) {
+            fs::remove_file(g.base.join(REQUEST))?;
+            return Ok(());
+        }
+    }
     let result = load(j, g, cache);
     if let Err(err) = result {
         let launched = j.child.is_some();
         j.reap()?;
-        if launched && let Err(e) = rollback::repair(g, j.slot, cache) {
-            eprintln!("Cannot restore original checkpoint: {e:#}");
-            fs::rename(g.base.join(COMMIT), g.base.join("restore.failed"))?;
-            j.lease.sync_all()?;
-            cache.undo = None;
+        if launched {
+            match rollback::repair(g, j.slot, cache) {
+                Ok(data) => {
+                    cache.pending = data;
+                    publish_pending(g, cache);
+                }
+                Err(e) => {
+                    eprintln!("Cannot restore original checkpoint: {e:#}");
+                    invalidate(j, g, cache)?;
+                }
+            }
         }
-        recovery::record(j.slot, &j.lease, false, None)?;
+        // Do not discard a verified rollback if the same disk shortage
+        // prevents clearing the old VMM record. The child is already reaped.
+        if let Err(e) = recovery::record(j.slot, &j.lease, false, None) {
+            eprintln!("Cannot update parked ownership: {e:#}");
+        }
         fs::remove_file(g.base.join(REQUEST))?;
         eprintln!("Restore failed: {err:#}");
         return Ok(());
@@ -363,6 +405,29 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     j.lease.sync_all()?;
     fs::remove_file(g.base.join("agent.paused"))?;
     Ok(())
+}
+
+fn invalidate(j: &Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
+    fs::rename(g.base.join(COMMIT), g.base.join("restore.failed"))?;
+    j.lease.sync_all()?;
+    cache.undo = None;
+    cache.pending = None;
+    Ok(())
+}
+
+fn publish_pending(g: &Gate, cache: &mut Cache) -> bool {
+    if let Some(data) = &cache.pending
+        && let Err(e) = publish(g, data)
+    {
+        eprintln!("Deferring rollback manifest publication: {e:#}");
+        g.defer("manifest_publication");
+        return false;
+    }
+    if cache.pending.is_some() {
+        g.defer("");
+    }
+    cache.pending = None;
+    true
 }
 
 pub(super) fn request(slot: Slot, g: Gate) -> Result<Gate> {

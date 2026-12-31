@@ -94,6 +94,56 @@ extern "C" fn stop(_: i32) {
 
 const RUNTIMES: [&str; 5] = ["c", "cpp", "python", "shell", "benchmark"];
 
+fn image_revision(image: &Path, sums: &str) -> Result<String> {
+    const REV: &str = env!("PAGEROOST_REVISION");
+    ensure!(
+        REV != "unknown",
+        "unidentified host build, rebuild from a Git checkout or release archive"
+    );
+    let data = fs::read(image.join("source-revision"))
+        .context("guest revision missing, rebuild this runtime with ./pageroost init")?;
+    let expected = format!("{:x}  source-revision", Sha256::digest(&data));
+    ensure!(
+        sums.lines().any(|line| line == expected),
+        "guest revision checksum mismatch"
+    );
+    let sha = std::str::from_utf8(&data)?.trim_end();
+    ensure!(
+        sha == REV,
+        "guest revision {sha} differs from host {REV}, rebuild this runtime with ./pageroost init"
+    );
+    Ok(sha.to_owned())
+}
+
+#[test]
+fn guest_revision_must_be_present_verified_and_current() -> Result<()> {
+    let image = std::env::temp_dir().join(format!("pr-revision-{}", std::process::id()));
+    fs::create_dir(&image)?;
+    let marker = image.join("source-revision");
+    assert!(image_revision(&image, "").is_err());
+    let revision = env!("PAGEROOST_REVISION");
+    fs::write(&marker, format!("{revision}\n"))?;
+    let sums = format!("{}  source-revision", sha(&marker)?);
+    if revision != "unknown" {
+        assert_eq!(image_revision(&image, &sums)?, revision);
+    }
+    fs::write(&marker, "different\n")?;
+    assert!(
+        image_revision(&image, &sums)
+            .unwrap_err()
+            .to_string()
+            .contains(if revision == "unknown" {
+                "unidentified"
+            } else {
+                "checksum"
+            })
+    );
+    let other = format!("{}  source-revision", sha(&marker)?);
+    assert!(image_revision(&image, &other).is_err());
+    fs::remove_dir_all(image)?;
+    Ok(())
+}
+
 fn runtime_cache(mut cache: PathBuf, runtime: Option<&str>) -> Result<PathBuf> {
     let Some(runtime) = runtime else {
         return Ok(cache);
@@ -414,6 +464,7 @@ impl Jail {
         }
         let sums = fs::read_to_string(image.join("SHA256SUMS"))
             .context("missing guest manifest, run bash guest/build.sh")?;
+        image_revision(&image, &sums)?;
         for name in ["vmlinux", "rootfs.ext4", "work.ext4", "image-id"] {
             let expected = sums
                 .lines()
@@ -886,6 +937,8 @@ pub fn run() -> Result<()> {
                 ensure!(workspace.is_some(), "this runtime requires --workspace DIR");
             }
             let cache = runtime_cache(cache, runtime.as_deref())?;
+            let image = cache.join("image");
+            image_revision(&image, &fs::read_to_string(image.join("SHA256SUMS"))?)?;
             let profile =
                 profile.unwrap_or_else(|| if name.is_some() { CODING } else { PROFILE }.into());
             ensure!(

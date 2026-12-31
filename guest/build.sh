@@ -13,6 +13,15 @@ if [[ -n $runtime && ( ${PAGEROOST_CODING:-0} != 1 || ${PAGEROOST_WORKSPACES:-0}
     echo 'Runtime selection requires a workspace guest.' >&2
     exit 2
 fi
+source_revision() {
+    if [[ -e .git && ${1:-} != --packaged ]]; then
+        git rev-parse --verify HEAD
+    else
+        cat REVISION
+    fi
+}
+revision=$(source_revision "${1:-}")
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Missing guest source revision' >&2; exit 1; }
 if [[ ${1:-} == --packaged ]]; then
     tools="$PWD/libexec"
     install -m644 "$tools"/{vmlinux,kernel.config} "$image/"
@@ -40,6 +49,8 @@ install -m755 "$tools/pr-init" "$root/sbin/pr-init"
 strip "$root/sbin/pr-init"
 sha256sum "$root/sbin/pr-init" | cut -d' ' -f1 > "$root/etc/pageroost-id"
 cp "$root/etc/pageroost-id" "$image/image-id"
+printf '%s\n' "$revision" > "$root/etc/pageroost-revision"
+cp "$root/etc/pageroost-revision" "$image/source-revision"
 size=16M
 if [[ ${PAGEROOST_CODING:-0} == 1 ]]; then
     size=352M
@@ -90,9 +101,10 @@ for disk in rootfs work; do
     e2fsck -fn "$image/$disk.ext4"
     size=16M
 done
+[[ $revision == "$(source_revision "${1:-}")" ]] || { echo 'Source changed during guest build' >&2; exit 1; }
 cd "$image"
 if [[ -f vmlinux ]]; then
-    sha256sum vmlinux kernel.config rootfs.ext4 work.ext4 image-id > SHA256SUMS
+    sha256sum vmlinux kernel.config rootfs.ext4 work.ext4 image-id source-revision > SHA256SUMS
     if [[ -n $runtime ]]; then
         printf '%s\n' "$runtime" > runtime
         sha256sum runtime >> SHA256SUMS
@@ -104,7 +116,7 @@ if [[ -f vmlinux ]]; then
 fi
 # Keep the last working disks through failed toolchain builds. Invalidate the
 # old manifest during replacement so concurrent creates fail closed.
-rm -f "$destination"/{runtime,workspace-v1,SHA256SUMS}
-for item in rootfs.ext4 work.ext4 image-id bundle.sha256 versions runtime workspace-v1 SHA256SUMS; do
+rm -f "$destination"/{runtime,source-revision,workspace-v1,SHA256SUMS}
+for item in rootfs.ext4 work.ext4 image-id source-revision bundle.sha256 versions runtime workspace-v1 SHA256SUMS; do
     if [[ -f $item ]]; then mv -fT "$item" "$destination/$item"; fi
 done

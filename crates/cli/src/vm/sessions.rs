@@ -273,6 +273,25 @@ pub(super) fn list(json_output: bool) -> Result<()> {
 }
 
 pub(super) fn stats(id: &str, json_output: bool) -> Result<()> {
+    let slot = resolve(id)?;
+    if Path::new(slot.base).join("agent.enabled").try_exists()? {
+        let row = super::api::agent_stats(slot, id)?;
+        if json_output {
+            println!("{row}");
+        } else {
+            println!(
+                "{id} ({})  Suspended: {}  Checkpointed: {}  Snapshot failed: {}",
+                slot.name, row["suspended"], row["checkpointed"], row["snapshot_failed"]
+            );
+            if let Some(reason) = row["checkpoint_deferred_reason"].as_str() {
+                println!("Checkpoint deferred: {reason}");
+            }
+            if let Some(state) = row["state"].as_str() {
+                println!("State: {state}");
+            }
+        }
+        return Ok(());
+    }
     let (s, guest) = inspect(id)?;
     let available = guest.available_kib / 1024;
     let cache = guest.activity.as_ref().map(|a| a.file_kib / 1024);

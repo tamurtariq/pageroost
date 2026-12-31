@@ -90,14 +90,14 @@ impl Undo {
 
 // Only called after reaping a VMM launched from a verified checkpoint.
 // Never bless changed data by simply refreshing a timestamp.
-pub(super) fn repair(g: &Gate, s: Slot, cache: &mut Cache) -> Result<()> {
+pub(super) fn repair(g: &Gate, s: Slot, cache: &mut Cache) -> Result<Option<Value>> {
     let mut committed: Value = serde_json::from_slice(&std::fs::read(g.base.join(super::COMMIT))?)?;
     let v = version(&committed)?;
     let current = binding(g, s, v)?;
     let work = Path::new(s.root).join("work.ext4");
     if current["work"] == committed["binding"]["work"] {
         ensure!(current == committed["binding"], "snapshot changed");
-        return Ok(());
+        return Ok(None);
     }
     let undo = cache.undo.as_mut().context("missing workspace undo")?;
     ensure!(
@@ -112,9 +112,8 @@ pub(super) fn repair(g: &Gate, s: Slot, cache: &mut Cache) -> Result<()> {
         manifest(g, s, v, &mut Cache::default())? == committed,
         "rollback integrity mismatch"
     );
-    super::publish(g, &committed)?;
     undo.original = updated;
-    Ok(())
+    Ok(Some(committed))
 }
 
 #[test]

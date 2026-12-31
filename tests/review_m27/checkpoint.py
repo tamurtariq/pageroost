@@ -1,5 +1,7 @@
 """Real Firecracker fault tests. Run via kvm.sh on a disposable Linux KVM host."""
 import json
+import errno
+import ctypes
 import os
 from pathlib import Path
 import socket
@@ -42,21 +44,24 @@ def client(case):
         assert input() == "ok"
 
     original = job(1, "build")
-    if case in ("restore", "terminal"):
+    if case in ("restore", "terminal", "manifest"):
         wait(lambda: stats()["checkpointed"])
         event("disconnect")
         start = time.monotonic()
         try:
             job(2, "test")
         except ApiError as e:
-            assert str(e) == ("restore_failed" if case == "restore" else "restore_unrecoverable"), e
+            assert str(e) == ("restore_unrecoverable" if case == "terminal" else "restore_failed"), e
         else:
             raise AssertionError("fault missed")
         assert time.monotonic() - start >= 4
+        if case == "manifest":
+            assert stats()["checkpoint_deferred_reason"] == "manifest_publication"
         event("reconnect")
-        if case == "restore":
+        if case != "terminal":
             assert stats()["checkpointed"] and not stats()["snapshot_failed"]
             assert job(1, "build") == original
+            assert not stats()["checkpoint_deferred"]
             result = job(2, "test")
             assert result["stdout"].strip() == "PASS 1"
             assert job(2, "test") == result
@@ -76,12 +81,16 @@ def client(case):
         if case in ("low", "before"):
             time.sleep(3)
             assert stats()["suspended"] and not stats()["snapshot_failed"]
+            assert stats()["checkpoint_deferred"]
+            assert stats()["checkpoint_deferred_reason"] == (
+                "insufficient_space" if case == "low" else "preparation_failed")
         else:
             wait(lambda: stats()["snapshot_failed"])
         assert not stats()["checkpointed"]
         event("free")
         if case in ("low", "before"):
             wait(lambda: stats()["checkpointed"])
+            assert not stats()["checkpoint_deferred"] and stats()["checkpoint_deferred_reason"] is None
         assert job(2, "test")["stdout"].strip() == "PASS 1"
         if case == "full":
             time.sleep(3)
@@ -92,6 +101,26 @@ def client(case):
 
 def resize(size):
     sp.run(["mount", "-o", f"remount,size={size}", "/srv"], check=True)
+
+
+def fill_private_volume():
+    device = sp.check_output(["findmnt", "-n", "-o", "SOURCE", "/srv"], text=True).strip()
+    assert device.startswith("/dev/loop")
+    backing = Path("/sys/class/block", Path(device).name, "loop/backing_file").read_text().strip()
+    assert Path(backing).samefile(os.environ["PR_TEST_VOLUME"])
+    assert os.statvfs("/srv").f_blocks * os.statvfs("/srv").f_frsize <= 3 * 1024**3
+    with open("/srv/ballast", "xb") as out:
+        offset = 0
+        for size in (64 * 1024**2, 1024**2, 4096):
+            while True:
+                try:
+                    os.posix_fallocate(out.fileno(), offset, size)
+                    offset += size
+                except OSError as e:
+                    if e.errno != errno.ENOSPC:
+                        raise
+                    break
+        print("private ext4 full", os.statvfs("/srv").f_bfree, "free blocks", flush=True)
 
 
 def host(cli, cache, disk, case):
@@ -110,14 +139,20 @@ def host(cli, cache, disk, case):
     work = root / "work.ext4"
 
     def disconnect():
-        damaged = False
+        import select
         while not stop.is_set():
-            vsock.unlink(missing_ok=True)
-            if case == "terminal" and not damaged and work.stat().st_mtime_ns != stamp:
-                with (root / "state").open("ab") as f:
-                    f.write(b"fault")
-                damaged = True
-            time.sleep(.001)
+            if not select.select([watch], [], [], .1)[0]:
+                continue
+            if b"vsock.sock\0" in os.read(watch, 65536):
+                vsock.unlink(missing_ok=True)
+                if case == "manifest":
+                    time.sleep(.5)
+                    fill_private_volume()
+                if case == "terminal":
+                    wait(lambda: work.stat().st_mtime_ns != stamp, 4)
+                    with (root / "state").open("ab") as f:
+                        f.write(b"fault")
+                return
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify, tempfile.TemporaryFile() as log:
         notify.bind(addr)
@@ -136,12 +171,22 @@ def host(cli, cache, disk, case):
                     print(action, flush=True)
                     if action == "disconnect":
                         stamp = work.stat().st_mtime_ns
+                        vsock.unlink(missing_ok=True)
+                        libc = ctypes.CDLL(None)
+                        watch = libc.inotify_init1(os.O_CLOEXEC)
+                        assert watch >= 0 and libc.inotify_add_watch(watch, bytes(root), 0x100) >= 0
                         thread = threading.Thread(target=disconnect)
                         thread.start()
                     elif action == "reconnect":
                         stop.set()
                         thread.join()
+                        os.close(watch)
                         assert work.stat().st_mtime_ns != stamp, "missed guest disk write"
+                        if case == "manifest":
+                            Path("/srv/ballast").unlink()
+                            assert not (base / "restore.failed").exists()
+                            assert not (base / "checkpoint.new").exists()
+                            assert not (base / "owner.new").exists()
                     elif action == "low":
                         resize("384M")
                     elif action == "before":
@@ -157,8 +202,15 @@ def host(cli, cache, disk, case):
                     elif action == "free":
                         assert not list(root.glob("save-*"))
                         assert not (base / "checkpoint.new").exists()
+                        row = json.loads(sp.check_output([cli, "stats", "fault-test", "--json"]))
+                        assert row["checkpoint_deferred"] == (case != "full")
+                        if case == "low":
+                            assert row["checkpoint_deferred_reason"] == "insufficient_space"
                         if case == "before":
                             (root / "hidden.sock").rename(root / "api.sock")
+                        elif case == "low":
+                            # Enough for this sparse save, less than the old 2,128 MiB floor.
+                            resize("896M")
                         else:
                             resize("3G")
                     else:
@@ -175,9 +227,11 @@ def host(cli, cache, disk, case):
                     proc.wait(15)
             log.seek(0)
             output = log.read().decode()
-            print("\n".join(output.splitlines()[1:]), flush=True)
+            print("\n".join(output.splitlines()[1:][:9]), flush=True)
             if case == "low":
                 assert "insufficient checkpoint space" in output
+            if case == "manifest":
+                assert "Deferring rollback manifest publication: No space left" in output
             if case == "before":
                 assert "Deferring checkpoint before capture" in output
             if case == "full":
@@ -186,8 +240,36 @@ def host(cli, cache, disk, case):
     print("PASS", case, flush=True)
 
 
+def revision(cli, cache):
+    import hashlib
+    source = Path(cache) / "runtimes/python"
+    with tempfile.TemporaryDirectory() as temp:
+        profile = Path(temp) / "runtimes/python"
+        image = profile / "image"
+        image.mkdir(parents=True)
+        (profile / "bin").symlink_to(source / "bin")
+        for item in (source / "image").iterdir():
+            if item.name not in ("SHA256SUMS", "source-revision", "workspace-v1"):
+                (image / item.name).symlink_to(item)
+        stale = b"0" * 40 + b"\n"
+        (image / "source-revision").write_bytes(stale)
+        sums = (source / "image/SHA256SUMS").read_text().splitlines()
+        sums = [line for line in sums if not line.endswith("  source-revision")]
+        sums.append(hashlib.sha256(stale).hexdigest() + "  source-revision")
+        manifest = ("\n".join(sums) + "\n").encode()
+        (image / "SHA256SUMS").write_bytes(manifest)
+        (image / "workspace-v1").write_text(hashlib.sha256(manifest).hexdigest() + "  SHA256SUMS\n")
+        for args in (["doctor", "--json"], ["create", "fault-stale", "--workspace", "examples/python"]):
+            result = sp.run([cli, *args, "--runtime", "python", "--cache", temp],
+                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+            assert result.returncode != 0 and "differs from host" in result.stdout, result.stdout
+    print("PASS revision", flush=True)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    if sys.argv[1] == "revision":
+        revision(*sys.argv[2:])
+    elif len(sys.argv) == 2:
         client(sys.argv[1])
     else:
         host(*sys.argv[1:])

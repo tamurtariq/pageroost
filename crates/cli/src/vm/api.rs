@@ -10,7 +10,7 @@ pub(super) use snapshot::{resume, supervise, track};
 #[cfg(test)]
 mod tests;
 
-use super::{SLOTS, Tool, Work, job, recovery, runtime_cache, sessions};
+use super::{SLOTS, Slot, Tool, Work, job, recovery, runtime_cache, sessions};
 use anyhow::{Context, Result, ensure};
 pub(super) use lease::install;
 use lease::{Config, Gate, Lease, now};
@@ -106,6 +106,51 @@ fn describe(lease: &Lease, time: u64) -> Value {
     row
 }
 
+pub(super) fn agent_stats(slot: Slot, id: &str) -> Result<Value> {
+    let gate = Gate::open(slot)?;
+    ensure!(slot.name == id || gate.lease.name == id, "session changed");
+    if let Ok(uid) = std::env::var("SUDO_UID") {
+        ensure!(uid.parse::<u32>()? == gate.lease.config.uid, "not_found");
+    }
+    ensure!(!recovery::abandoned(slot)?, "abandoned");
+    let time = gate.admit(&gate.lease.generation)?;
+    let terminal = gate.base.join("restore.failed").try_exists()?;
+    stats(slot, &gate, time, terminal)
+}
+
+fn stats(slot: Slot, gate: &Gate, time: u64, terminal: bool) -> Result<Value> {
+    let generation = &gate.lease.generation;
+    let mut row = describe(&gate.lease, time);
+    let suspended = idle::marked(gate)?;
+    row["suspended"] = json!(suspended);
+    let saved = snapshot::saved(gate)?;
+    let failed = terminal || gate.base.join("snapshot.failed").try_exists()?;
+    let reason = if suspended && !failed {
+        gate.deferral()?
+            .filter(|r| !saved || r == "manifest_publication")
+    } else {
+        None
+    };
+    row["checkpointed"] = json!(saved);
+    row["snapshot_failed"] = json!(failed);
+    row["checkpoint_deferred"] = json!(reason.is_some());
+    row["checkpoint_deferred_reason"] = json!(reason);
+    if terminal {
+        row["suspended"] = json!(false);
+        row["state"] = json!("restore_unrecoverable");
+        return Ok(row);
+    }
+    if suspended {
+        return Ok(row);
+    }
+    let guest = super::probe_slot(slot)?;
+    ensure!(&guest.boot_id == generation, "stale_generation");
+    row["available_kib"] = json!(guest.available_kib);
+    row["reporting"] = json!(guest.reporting);
+    row["activity"] = json!(guest.activity);
+    Ok(row)
+}
+
 struct Service {
     uid: u32,
     root: PathBuf,
@@ -188,6 +233,11 @@ impl Service {
                     .map_err(|_| anyhow::anyhow!("create_busy"))?;
                 if sessions::resolve(&name).is_err() {
                     let cache = runtime_cache(self.cache.clone(), Some(&runtime))?;
+                    let image = cache.join("image");
+                    super::image_revision(
+                        &image,
+                        &std::fs::read_to_string(image.join("SHA256SUMS"))?,
+                    )?;
                     // The supervisor only needs the already-open disk descriptor.
                     // Never pass a caller's path or arguments to systemd.
                     let args = vec![
@@ -290,28 +340,7 @@ impl Service {
                 gate.lease.renew(&gate.base, time)?;
                 Ok(describe(&gate.lease, time))
             }
-            Action::Stats {} => {
-                let mut row = describe(&gate.lease, time);
-                let suspended = idle::marked(&gate)?;
-                row["suspended"] = json!(suspended);
-                row["checkpointed"] = json!(snapshot::saved(&gate)?);
-                row["snapshot_failed"] =
-                    json!(terminal || gate.base.join("snapshot.failed").try_exists()?);
-                if terminal {
-                    row["suspended"] = json!(false);
-                    row["state"] = json!("restore_unrecoverable");
-                    return Ok(row);
-                }
-                if suspended {
-                    return Ok(row);
-                }
-                let guest = super::probe_slot(slot)?;
-                ensure!(guest.boot_id == generation, "stale_generation");
-                row["available_kib"] = json!(guest.available_kib);
-                row["reporting"] = json!(guest.reporting);
-                row["activity"] = json!(guest.activity);
-                Ok(row)
-            }
+            Action::Stats {} => stats(slot, &gate, time, terminal),
             Action::Destroy {} => {
                 let _flight = gate.flight()?;
                 idle::wake(&gate, slot)?;

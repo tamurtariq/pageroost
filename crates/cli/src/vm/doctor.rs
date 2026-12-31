@@ -46,7 +46,11 @@ fn image(cache: &Path) -> Result<String> {
         pin(&dir.join(name), digest)?;
     }
     ensure!(dir.join("bundle.sha256").is_file(), "missing coding bundle");
-    Ok(format!("verified guest and VMM in {}", cache.display()))
+    let revision = super::image_revision(&dir, &sums)?;
+    Ok(format!(
+        "verified guest {revision} and VMM in {}",
+        cache.display()
+    ))
 }
 
 pub(super) fn run(cache: &Path, json_output: bool) -> Result<()> {

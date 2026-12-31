@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use std::{
     fs::{self, File, TryLockError},
     io,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path},
 };
 
@@ -90,9 +90,55 @@ pub(super) fn lock(path: &Path) -> Result<Option<File>> {
 // all guest RAM, plus a workspace undo and room for state and metadata.
 const SAVE_BYTES: u64 = super::snapshot::RAM + (64 + 16) * MIB;
 
+#[derive(Debug)]
+pub(super) struct InsufficientSpace(u64);
+impl std::fmt::Display for InsufficientSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "insufficient checkpoint space in /srv (need {} MiB and 64 inodes per writer)",
+            self.0.div_ceil(MIB)
+        )
+    }
+}
+impl std::error::Error for InsufficientSpace {}
+
+fn estimate(previous: u64, status: &str) -> Option<u64> {
+    let kib = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))?
+            .trim()
+            .strip_suffix(" kB")?
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    };
+    let footprint = kib("VmRSS:")?.checked_add(kib("VmSwap:")?)?;
+    // Count the old extents to be merged and allow twice the paused VMM
+    // footprint for new pages. Never assume a tiny first image.
+    let ram = previous
+        .saturating_add(footprint.saturating_mul(2))
+        .clamp(256 * MIB, super::snapshot::RAM);
+    Some(ram + (64 + 16) * MIB)
+}
+
+fn budget(jail: &super::super::Jail) -> Option<u64> {
+    let pid = jail.child.as_ref()?.id();
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let previous = match Path::new(jail.slot.root).join("memory").metadata() {
+        Ok(meta) => meta.blocks().checked_mul(512)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        Err(_) => return None,
+    };
+    estimate(previous, &status)
+}
+
 fn reserve(
     dir: &Path,
     limit: usize,
+    needed: u64,
     space: impl FnOnce() -> Result<(u64, u64)>,
 ) -> Result<Option<File>> {
     // Serialize only the scan. Count higher slots too when headroom drops.
@@ -117,14 +163,15 @@ fn reserve(
     // the same space. Conservatively count the full size of active writes.
     let (bytes, inodes) = space()?;
     let writers = busy as u64 + 1;
+    let total = SAVE_BYTES * busy as u64 + needed;
     ensure!(
-        bytes >= SAVE_BYTES * writers && inodes >= 64 * writers,
-        "insufficient checkpoint space for {writers} writer(s) in /srv"
+        bytes >= total && inodes >= 64 * writers,
+        InsufficientSpace(total)
     );
     Ok(permit)
 }
 
-pub(super) fn acquire() -> Result<Option<File>> {
+pub(super) fn acquire(jail: &super::super::Jail) -> Result<Option<File>> {
     // Only the trusted supervisor environment can override the default.
     let ceiling = std::env::var("PAGEROOST_CHECKPOINT_WRITERS")
         .ok()
@@ -134,6 +181,7 @@ pub(super) fn acquire() -> Result<Option<File>> {
     reserve(
         Path::new("/run"),
         capacity(available()).min(ceiling),
+        budget(jail).unwrap_or(SAVE_BYTES),
         super::super::recovery::free_space,
     )
 }
@@ -174,7 +222,8 @@ mod tests {
     fn shrinking_limit_counts_surviving_writers() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("pr-writers-{}", std::process::id()));
         fs::create_dir(&dir)?;
-        let reserve = |dir: &Path, limit| super::reserve(dir, limit, || Ok((u64::MAX, 1024)));
+        let reserve =
+            |dir: &Path, limit| super::reserve(dir, limit, SAVE_BYTES, || Ok((u64::MAX, 1024)));
         let a = reserve(&dir, 2)?.unwrap();
         let b = reserve(&dir, 2)?.unwrap();
         assert!(reserve(&dir, 2)?.is_none());
@@ -193,9 +242,10 @@ mod tests {
     fn temporary_shortage_and_other_writers_are_rechecked() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("pr-space-{}", std::process::id()));
         fs::create_dir(&dir)?;
-        let attempt = |bytes, inodes| reserve(&dir, 2, || Ok((bytes, inodes)));
+        let attempt = |bytes, inodes| reserve(&dir, 2, SAVE_BYTES, || Ok((bytes, inodes)));
         assert!(attempt(SAVE_BYTES - 1, 64).is_err());
         let first = attempt(SAVE_BYTES, 64)?.unwrap();
+        assert!(reserve(&dir, 2, 336 * MIB, || Ok((SAVE_BYTES + 335 * MIB, 128))).is_err());
         assert!(attempt(2 * SAVE_BYTES - 1, 128).is_err());
         assert!(attempt(2 * SAVE_BYTES, 127).is_err());
         assert!(attempt(2 * SAVE_BYTES, 128)?.is_some());
@@ -203,5 +253,21 @@ mod tests {
         assert!(attempt(SAVE_BYTES, 64)?.is_some());
         fs::remove_dir_all(dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn sparse_estimate_counts_previous_pages_swap_and_growth() {
+        let small = "VmRSS: 81920 kB\nVmSwap: 0 kB";
+        assert_eq!(estimate(0, small), Some(336 * MIB));
+        assert_eq!(estimate(160 * MIB, small), Some(400 * MIB));
+        assert_eq!(
+            estimate(0, "VmRSS: 81920 kB\nVmSwap: 131072 kB"),
+            Some(496 * MIB)
+        );
+        assert_eq!(
+            estimate(super::super::snapshot::RAM, small),
+            Some(SAVE_BYTES)
+        );
+        assert_eq!(estimate(0, "VmRSS: 1 kB"), None);
     }
 }

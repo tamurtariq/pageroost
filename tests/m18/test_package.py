@@ -55,6 +55,31 @@ class Package(unittest.TestCase):
                        cwd=self.tools, check=True)
         self.assertFalse(any(self.tools.glob("*.xz")))
 
+    def test_release_requires_complete_kvm_run_for_candidate(self):
+        image = self.cache / "runtimes/python/image"
+        image.mkdir(parents=True)
+        revision = "a" * 40
+        (image / "source-revision").write_text(revision + "\n")
+        (image / "rootfs.ext4").write_bytes(b"guest")
+        (self.tools / "pageroost").write_bytes(b"host")
+        cases = "revision restore terminal manifest low before full".split()
+        results = "".join(f"PASS {case}\n" for case in cases)
+        with patch.object(subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "revision"):
+                package.kvm_receipt(self.tree, self.cache, "b" * 40)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 1, results)
+            with self.assertRaises(subprocess.CalledProcessError):
+                package.kvm_receipt(self.tree, self.cache, revision)
+            run.return_value = subprocess.CompletedProcess([], 0, results.replace("PASS manifest\n", ""))
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                package.kvm_receipt(self.tree, self.cache, revision)
+            run.return_value = subprocess.CompletedProcess([], 0, results)
+            receipt = package.kvm_receipt(self.tree, self.cache, revision)
+            self.assertIn(revision, receipt)
+            self.assertIn(hashlib.sha256(b"host").hexdigest(), receipt)
+            self.assertTrue(receipt.endswith(results))
+
     def test_generated_installer_rejects_corrupt_archive_before_extraction(self):
         archive = self.top / "input.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:

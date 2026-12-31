@@ -24,13 +24,15 @@ cache="$HOME/.cache/pageroost/m20"
 sudo bash tests/review_m27/kvm.sh "$cache/target/release/pageroost" "$cache"
 ```
 
-The script creates its own counter project disk with the unprivileged importer. Each case runs the real supervisor and API with a private `/run` and `/srv`. It bypasses systemd service creation so the supervisor shares the test mount namespace. The disk pressure cases resize only the private tmpfs. The restore cases use an isolated directory on ext4. On tmpfs a preliminary restore failed the full integrity recheck and correctly returned the terminal error. Use ext4 for checkpoint storage as specified in the [storage guide](../../docs/m23.md).
+The script creates its own counter project disk with the unprivileged importer. Each fault case runs the real supervisor and API with a private `/run` and `/srv`. It bypasses systemd service creation so the supervisor shares the test mount namespace. Capture pressure cases resize only a private tmpfs. Restore cases use ext4. The manifest test fills a disposable 3 GiB loop-mounted ext4 volume after checking its backing file and size. Ensure at least 4 GiB free under `/var/tmp` and a spare loop device. See the [storage guide](../../docs/m23.md).
 
 | Case | Required result |
 | --- | --- |
+| `revision` | Check doctor and the embedded guest revision. Both doctor and create must reject a different revision with valid checksums. |
 | `restore` | Miss the check after a disk write, retry with the same boot ID, replay the original build and test, checkpoint again and verify job history. |
 | `terminal` | Also damage the device state after the write. Refuse retry, surface the final state through list and stats, allow destroy. |
-| `low` | Defer for lack of space, then park without another job once space is available. |
+| `manifest` | Exhaust the private volume during the four-second wake check. Require a retryable publication error, intact history and a subsequent checkpoint after freeing space. |
+| `low` | Defer on a 384 MiB volume, report the reason via CLI and API, then park without another job after growing to 896 MiB. |
 | `before` | Hide the API socket before capture, restore it, then checkpoint and test successfully. |
 | `full` | Observe ENOSPC during capture, remove partials, keep the guest usable and leave incremental saves disabled. |
 

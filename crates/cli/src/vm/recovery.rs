@@ -74,12 +74,18 @@ pub(super) fn record(slot: Slot, dir: &File, launching: bool, pid: Option<u32>) 
     let base = Path::new(slot.base);
     let tmp = base.join("owner.new");
     let mut file = File::create_new(&tmp)?;
-    file.write_all(&serde_json::to_vec(&Record {
+    let data = serde_json::to_vec(&Record {
         checksum: checksum(&owner)?,
         owner,
-    })?)?;
-    file.sync_all()?;
-    fs::rename(tmp, base.join("owner.json"))?;
+    })?;
+    if let Err(e) = file
+        .write_all(&data)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&tmp, base.join("owner.json")))
+    {
+        fs::remove_file(tmp)?;
+        return Err(e.into());
+    }
     dir.sync_all()?;
     Ok(())
 }

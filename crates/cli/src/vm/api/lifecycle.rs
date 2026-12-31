@@ -46,6 +46,15 @@ pub(super) struct Adaptive {
 }
 
 impl Adaptive {
+    pub fn reason(&self) -> &'static str {
+        match self.logged.map(|(_, decision)| decision) {
+            Some(Decision::RecentActivity) => "recent_activity",
+            Some(Decision::CpuBusy) => "cpu_busy",
+            Some(Decision::IoBusy) => "io_busy",
+            _ => "adaptive_delay",
+        }
+    }
+
     pub fn observe_pause(&mut self, completed: u64, delay: u64) {
         self.history.observe(completed, delay);
     }
