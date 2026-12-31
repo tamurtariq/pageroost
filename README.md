@@ -89,4 +89,8 @@ The [distribution guide](docs/m19.md) covers `nix build`, `nix develop` and the 
 
 In the [v0.1.2 four-session WSL2 study](docs/m23.md#wsl2-ac-benchmark-december-31-2026), median idle memory for the fleet fell from 539.9 MiB with suspension to 75.1 MiB with checkpoints. P99 resume rose from 9.4 to 674.4 ms. All 928 restores passed. These numbers describe one host and workload.
 
-See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history, including the [M26 restore latency experiment](docs/m26.md). The published preview uses M23.
+See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. The published preview uses M23. In a source checkout, [M27 adaptive timing](docs/m27.md) lets an orchestrator defer checkpoints when another tool call is likely.
+
+## Reviewing from a MacBook
+
+Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remote guest tests on x86-64 Linux with KVM. The [Claude review brief and report template](docs/claude-macbook-review.md) lists the evidence to return.
