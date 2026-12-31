@@ -1,8 +1,10 @@
 # PageRoost
 
+[![Rust checks](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/tamurtariq/pageroost/actions/workflows/check.yml) [![Developer preview](https://img.shields.io/badge/preview-v0.1.3-blue)](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.3) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Keep a coding agent’s workspace alive between tool calls.** PageRoost runs trusted projects in local Firecracker microVMs. An agent can build a project, wait for a model response or human review, then run tests against the same files without starting over.
 
-[v0.1.2 developer preview](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.2) · [Install](docs/install.md) · [Agent API](docs/m21.md) · [Benchmarks](docs/benchmarks.md) · [Release notes](docs/release-v0.1.2.md) · [MIT](LICENSE)
+[Project page](https://tools.foviq.com/open-source/pageroost/) · [Install](docs/install.md) · [Agent API](docs/m21.md) · [Benchmarks](docs/benchmarks.md) · [Release notes](docs/release-v0.1.3.md) · [MIT](LICENSE)
 
 The host runs the model and orchestrator. Each offline Linux guest runs a Rust PID 1 and one [runtime profile](docs/m20.md) for C, C++, Python or shell/Make. Choose how much memory to keep while the agent waits.
 
@@ -20,6 +22,8 @@ Warm -- idle_ms --> Suspend -- snapshot_ms --> Checkpoint
 
 Both thresholds count from the last tool completion or explicit wake. For example, `idle_ms=5000`, `snapshot_ms=120000` and `ttl_s=600` request suspension after five seconds and a checkpoint after two minutes. A parked session still occupies one of eight slots.
 
+**New in [v0.1.3](docs/release-v0.1.3.md)** — Opt into adaptive checkpoint timing, inspect deferred saves in `stats` and recover a verified workspace after an interrupted restore. Allow 2,128 MiB and 64 free inodes per concurrent save under `/srv`. Keep some space free for wake.
+
 ## 60-second quickstart after installation
 
 Use **trusted projects only** on x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd, cgroup v2 and sudo. WSL2 needs nested virtualization. Run these commands inside Ubuntu as your normal user.
@@ -27,14 +31,14 @@ Use **trusted projects only** on x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd,
 **Install once.** The [versioned installer](docs/install.md#review-the-installer-before-running-it) downloads the prebuilt kernel and tools, prepares the C guest and checks your host. Setup time depends on downloads and missing packages.
 
 ```bash
-curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.1.2/get-pageroost.sh | bash
+curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.1.3/get-pageroost.sh | bash
 ```
 
 **Build and test a sample.** Expect `PASS vector length`. Destroying the session discards the private workspace.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.2/examples/vector"
+pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.3/examples/vector"
 pageroost build demo
 pageroost test demo
 pageroost stats demo
@@ -50,22 +54,22 @@ Start the local API in one terminal. Prepare only the runtimes you use.
 
 ```bash
 pageroost init --runtime python
-pageroost serve --workspace-root "$HOME/.local/share/pageroost/0.1.2/examples"
+pageroost serve --workspace-root "$HOME/.local/share/pageroost/0.1.3/examples"
 ```
 
 Run the [checkpoint example](examples/agent/checkpoint.py) as the same user in a second terminal. It builds a project, waits for a checkpoint, verifies the guest identity and job history after restore, runs the test and destroys the session.
 
 ```bash
-python3 "$HOME/.local/share/pageroost/0.1.2/examples/agent/checkpoint.py"
+python3 "$HOME/.local/share/pageroost/0.1.3/examples/agent/checkpoint.py"
 ```
 
-Stop the API with Ctrl+C. Adapt the [standard-library Python client](examples/agent/client.py) to create sessions, renew leases, cancel jobs and handle retries. See the [local API contract](docs/m21.md).
+Try `adaptive.py` in the same directory to see the optional timing policy. Stop the API with Ctrl+C. Adapt the [standard-library Python client](examples/agent/client.py) to create sessions, renew leases, cancel jobs and handle retries. See the [local API contract](docs/m21.md).
 
 ## Security and trust boundaries
 
 For suspected vulnerabilities, follow the [security policy](SECURITY.md) and [report privately](https://github.com/tamurtariq/pageroost/security/advisories/new).
 
-| Boundary | What v0.1.2 supports | What you need to do |
+| Boundary | What v0.1.3 supports | What you need to do |
 | --- | --- | --- |
 | Code and users | One trusted local account. Firecracker runs through its jailer. No hostile-code or multi-tenant isolation guarantee. | Review source, generated changes and build recipes before running them. |
 | Workspace | Import copies a project once into a private 64 MiB disk. No live sync or artifact export. | Use a clean directory within the [import limits](docs/m15.md#snapshot-and-limits). Keep credentials out. |
@@ -91,7 +95,7 @@ The [distribution guide](docs/m19.md) covers `nix build`, `nix develop` and the 
 
 In the [v0.1.2 four-session WSL2 study](docs/m23.md#wsl2-ac-benchmark-december-31-2026), median idle memory for the fleet fell from 539.9 MiB with suspension to 75.1 MiB with checkpoints. P99 resume rose from 9.4 to 674.4 ms. All 928 restores passed. These numbers describe one host and workload.
 
-See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. The published preview uses M23. In a source checkout, [M28 adaptive timing](docs/m28.md) can briefly defer a checkpoint when another tool call is likely and enough memory is available.
+See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. In v0.1.3, opt-in [M28 adaptive timing](docs/m28.md) can briefly defer a checkpoint when another tool call is likely and enough memory is available.
 
 When several parked agents return together, [M29 restore scheduling](docs/m29.md) spreads out concurrent snapshot loads. See the study for eight-session latency, memory and I/O measurements.
 

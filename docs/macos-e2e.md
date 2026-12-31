@@ -64,7 +64,7 @@ systemd-run --help | grep -- --expand-environment
 df -Th /srv
 ```
 
-Use Ubuntu 24.04 or 26.04, local ext4 under /srv, Rustup, the [source build prerequisites](install.md#build-from-source-instead) and sufficient disk for the kernel, cache and private disks. Follow the source prerequisites only. The install guide's example clone pins v0.1.2, which predates adaptive timing. In a fresh remote checkout substitute the Mac SHA below.
+Use Ubuntu 24.04 or 26.04, local ext4 under /srv, Rustup, the [source build prerequisites](install.md#build-from-source-instead) and sufficient disk for the kernel, cache and private disks. Follow the source prerequisites only. The install guide pins v0.1.3. Use the historical revision for a milestone comparison. In a fresh remote checkout substitute the Mac SHA below.
 
 ```bash
 git clone https://github.com/tamurtariq/pageroost.git pageroost-review

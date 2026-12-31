@@ -25,13 +25,13 @@ Each row compares controls from the same study. Fleet size, fixtures, idle windo
 | Transport and scheduling | [M7 vsock](m7.md) · [M8 CPU placement](m8.md) · [M9 adaptive placement](m9.md) · [M10 guest profiling](m10.md) · [M11 host profiling](m11.md) · [M12 staggering](m12.md) · [M13 admission](m13.md) |
 | Developer preview | [M14 sessions](m14.md) · [M15 imports](m15.md) · [M16 recovery](m16.md) · [M17 packaging](m17.md) · [M18 bootstrap](m18.md) · [M19 distribution](m19.md) |
 | Agent lifecycle | [M20 guest profiles](m20.md) · [M21 agent API](m21.md) · [M22 suspension](m22.md) · [M23 checkpoints](m23.md) |
-| Source experiments after v0.1.2 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) · [M26 restore latency](m26.md) · [M27 adaptive lifecycle](m27.md) · [M28 bounded delays](m28.md) · [M29 concurrent restores](m29.md) · [M30 Python startup](m30.md) |
+| Studies leading to v0.1.3 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) · [M26 restore latency](m26.md) · [M27 adaptive lifecycle](m27.md) · [M28 bounded delays](m28.md) · [M29 concurrent restores](m29.md) · [M30 Python startup](m30.md) |
 
 ## Research milestones
 
 The [M25 checkpoint admission pilot](m25.md) reduced memory pressure during simultaneous saves. All four eight-session M25 blocks avoided memory-limit events. CPU and latency results varied across repeats. Keep the full data, including the slow confirmation block, when evaluating this change.
 
-The [M24 WSL2 comparison](m24.md) measured 81% less CPU per round and 43% less average memory than M23 at eight sessions. P99 resume improved at four sessions but rose from 661 to 760 ms at eight. All three versions completed the eight-slot limit. Keep in-place suspension for interactive work and opt into checkpoints for long waits. The published v0.1.2 package uses M23.
+The [M24 WSL2 comparison](m24.md) measured 81% less CPU per round and 43% less average memory than M23 at eight sessions. P99 resume improved at four sessions but rose from 661 to 760 ms at eight. All three versions completed the eight-slot limit. Keep in-place suspension for interactive work and opt into checkpoints for long waits. The v0.1.2 package used M23. The [v0.1.3 preview](release-v0.1.3.md) includes the later work through M30 and checkpoint recovery fixes. The study results below describe the individual revisions tested.
 
 The [M23 one-hour WSL2 comparison](m23.md#wsl2-ac-benchmark-december-31-2026) measured 75.1 MiB across four checkpointed sessions versus 539.9 MiB with M22 suspension. Mean memory fell 43.0% across the workload. P99 client resume increased from 9.4 to 674.4 ms. All 928 restores passed. Use checkpoints when long idle periods justify the extra disk I/O, CPU time and wake latency.
 
