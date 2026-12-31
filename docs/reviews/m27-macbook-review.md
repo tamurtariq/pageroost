@@ -1,28 +1,38 @@
 # PageRoost M27: review report
 
-**Status: source review and native Mac checks complete. Independent microVM test pending.** Reviewed at `13f758508b112caecb53a62cbcd7b33bd3d1d4a4` (main). M27 `7a60d01` is an ancestor. No guest has been booted for this report so far. Findings below come from reading the code unless marked otherwise.
+**Status: complete, with limits.** The source review, native Mac checks and an exploratory microVM test are done. The microVM test ran under CPU emulation, which Codex's plan does not accept as a supported target. Reviewed at `13f758508b112caecb53a62cbcd7b33bd3d1d4a4` (main). M27 `7a60d01` is an ancestor. Each finding says whether it was reproduced or comes from reading the code.
 
 ## Decision
 
-- **Next preview:** fix findings 1 and 2 first, and run the agent lifecycle on real KVM at the release commit.
-- **Adaptive timing:** keep it opt-in. The published data does not show that it predicts returns (finding 3).
-- **Most important blocker:** a checkpoint that runs out of disk can stop other sessions checkpointing for the rest of their leases (finding 1).
+- **Next preview:** fix findings 1 to 3 first, and run the agent lifecycle on real KVM at the release commit.
+- **Adaptive timing:** keep it opt-in. The published data does not show that it predicts returns (finding 4).
+- **Most important blocker:** a restore that misses one 4 s check can lose the session's workspace for good (finding 1).
 - **Next experiment:** rerun M26 against M27 with independent, randomized arrivals per agent. Compare mean memory, writes per verified job and p99.
 
 ## Findings in priority order
 
-### 1. A failed save keeps its partial RAM file, and low disk disables checkpoints for the whole lease
-**High · logic confirmed by reading, not reproduced · predates M27**
+### 1. One missed check during a restore permanently loses the session
+**High · reproduced twice with an injected fault, under emulation · predates M27**
+
+- **Where:** `crates/cli/src/vm/api/snapshot.rs:262-292`
+- **What happens:** the guest is running once line 262 returns. If the supervisor cannot confirm it within 4 s, it kills the VMM and keeps the checkpoint. The guest may already have written to `work.ext4`, so the checkpoint no longer matches.
+- **Observed:** the first run failed with `restore_failed` after 4.5 to 4.8 s. The modification time of `work.ext4` had changed and the other checkpoint files had not. With the fault removed, both retries failed with `snapshot integrity mismatch`. `stats` still showed `checkpointed: true` and `snapshot_failed: false`.
+- **Impact:** the private workspace is lost, and the client is not told that retrying cannot work.
+- **Reproduce (disposable host):** build in a session and let it checkpoint. Keep deleting its `vsock.sock` while sending the next `run`, then stop deleting it and retry.
+- **Limits:** the fault was injected. An overloaded host could plausibly cause it, but it was never seen to happen naturally. Killing the VMM early in a restore recovered correctly.
+- **Regression test:** miss the deadline after the guest has written to disk. Expect either a working retry or a distinct, final error.
+
+### 2. Disk trouble during a save disables checkpoints and leaves files behind
+**Medium · both parts reproduced twice, under emulation · predates M27**
 
 - **Where:** `crates/cli/src/vm/api/snapshot.rs:187-189`, `crates/cli/src/vm/api/lease.rs:248-256`, `crates/cli/src/vm/recovery.rs:97`
-- **What happens:** `save()` never removes `save-memory` after an error, so a partial file stays until the session ends. The preflight needs only 768 MiB free, while `docs/m23.md` says RAM storage can approach 4 GiB per session. Two writers, the default limit, can pass that check against the same free space.
-- **Why it spreads:** any `save()` error before the checkpoint commits sets `failed = true` for the lease. That includes the preflight failing before Firecracker captured anything. The stated reason, that a diff may reset KVM dirty bits, applies only after line 189. One full disk can therefore disable checkpointing in every session that next tries to save.
-- **Impact:** guests stay suspended with RAM resident, which removes the main memory benefit. `snapshot_failed` does report it.
-- **Reproduce (disposable host):** leave under 768 MiB free in `/srv`, let one idle session reach `snapshot_ms`, then free the space. Expected: a later save succeeds. By the code: `snapshot_failed` stays true.
-- **Fix:** delete `save-memory` and `save-state` on failure, treat errors before capture as retryable with backoff, and size the space check from the image.
-- **Regression test:** separate pre-capture from post-capture errors, and assert retry and cleanup for each.
+- **Brief low space:** with under 768 MiB free, the preflight fails before anything is captured, yet checkpoints are disabled for the lease. After space returned and another job ran, the session still never checkpointed. The stated reason, that a diff may reset KVM dirty bits, applies only after line 189.
+- **Full disk:** Firecracker reported `No space left on device`. About 64 MiB of `save-memory` plus `save-state` stayed on the full disk. The guest survived and its next job passed. From the code, the files stay until the session ends.
+- **Also from the code, not tested:** `docs/m23.md` says RAM storage can approach 4 GiB per session, well above the 768 MiB check. Two writers, the default limit, can pass that check against the same space. One full disk could therefore disable checkpoints in several sessions.
+- **Impact:** affected guests stay suspended with RAM resident, which removes the main memory benefit. `snapshot_failed` does report it.
+- **Regression test:** separate errors before capture from errors after it, and assert retry and cleanup for each.
 
-### 2. The source launcher can silently run an older build
+### 3. The source launcher can silently run an older build
 **Medium · confirmed by reading**
 
 - **Where:** `pageroost:6-7`
@@ -30,7 +40,7 @@
 - **Impact:** someone can test or benchmark the wrong revision without noticing. Following the handoff's `init` step avoids it.
 - **Fix:** record the git SHA at build time, print it in `--version` and `doctor`, and refuse or rebuild on a mismatch.
 
-### 3. M27's write savings follow from the benchmark's fixed arrival order
+### 4. M27's write savings follow from the benchmark's fixed arrival order
 **Medium · confirmed by replaying the schedule through the policy rule**
 
 - **Where:** `crates/policy/src/lifecycle.rs:39`, `docs/m27.md` results table
@@ -45,18 +55,11 @@
 - **Meaning:** "saved half the writes" at 6.5 s reflects the sequence, not a property of 6.5 s waits. The rule was wrong for every 12 s wait, which is where memory rose from 429 to 765 MiB with no write saving. A different order would give different totals.
 - **Also:** p99 rests on two passes per size and is the second or third slowest call. The report already says so.
 
-### 4. A restore that times out may leave a checkpoint that can never be resumed
-**Medium · hypothesis**
-
-- **Where:** `crates/cli/src/vm/api/snapshot.rs:262-292`
-- **What happens:** the guest is running once line 262 returns. If it does not answer within 4 s, the VMM is killed and the checkpoint kept. If the guest wrote to `work.ext4` in that window, the timestamp check rejects every later attempt. Rejecting is the safe choice, but the workspace is lost after what may be a brief host stall.
-- **Test:** delay the first status reply past 4 s with a guest write in flight, then retry.
-
 ### 5. Heartbeats wait behind a checkpoint save
-**Low to medium · confirmed by reading, impact not measured**
+**Low to medium · delay observed once, under emulation**
 
 - **Where:** `crates/cli/src/vm/api/lease.rs:81,248`
-- **What happens:** the session lock is held for the whole save, and a heartbeat checks the time only after getting it. A heartbeat sent before expiry can be rejected if the save ends after expiry. This matters mainly for short leases and slow disks, since the snapshot call alone may take up to 30 s.
+- **What happens:** the session lock is held for the whole save, and a heartbeat checks the time only after getting it. A heartbeat sent before expiry can be rejected if the save ends after expiry. In the emulated test a heartbeat waited 5.8 s and the lease survived. That is not a performance figure. It matters mainly for short leases and slow disks, since the snapshot call alone may take up to 30 s.
 
 ### 6. Tool output keeps the first 4 KiB and drops the end
 **Medium for agents · confirmed by reading**
@@ -120,13 +123,13 @@ The trusted, offline, single-user scope is stated clearly. The limits most likel
 | Mac | Intel Core i7-8559U, x86_64, 16 GB, Darwin 24.6.0 |
 | macOS and tools | macOS 15.7.7, command line tools 26.2, Python 3.14.4 |
 | Rust | 1.95.0, installed in an isolated temporary folder for this review |
-| Linux KVM target | None available, Mac only |
+| Linux KVM target | No physical one. Exploratory: QEMU 11.2.0 emulating an AMD EPYC CPU with SVM, Ubuntu 24.04, `kvm_amd` |
 
 ## Test evidence
 
 | Check | Machine | Status | Evidence |
 | --- | --- | --- | --- |
-| M27 CSV and limitations review | Mac | PASS | Percentages recomputed. See finding 3 for interpretation. |
+| M27 CSV and limitations review | Mac | PASS | Percentages recomputed. See finding 4 for interpretation. |
 | Launcher refuses Linux-only setup | Mac | PASS | `init` and `doctor` print the x86-64 Ubuntu with KVM requirement |
 | Formatting | Mac | PASS | `cargo fmt --all --check`, 1.31 s |
 | Clippy | Mac | PASS | `-D warnings`, 12.88 s |
@@ -141,15 +144,47 @@ The trusted, offline, single-user scope is stated clearly. The limits most likel
 | `tests/m17` | Mac | NOT RUN | It executes `install.sh`, which the plan rules out on a Mac |
 | Clean checkout | Mac | PASS | No tracked changes |
 | Codex plan: Linux guest checks | Linux | BLOCKED | No x86-64 Ubuntu KVM machine is available. This makes it a partial review under Codex's plan. |
-| Independent microVM test | Mac-hosted VM | PENDING | Still running |
+| Independent microVM test | Emulated Ubuntu on Mac | EXPLORATORY | See the next table |
+| Docker image, v0.1.1 | None | NOT RUN | Skipped by the project owner's choice. Nothing is known either way. |
 
 The key Mac checks were run twice: formatting, workspace tests, Linux-target Clippy, M0 replay, the refusal and `tests/m15`. Durations are from the first run.
 
 First successful build took about 24 s after a 100 s toolchain download. The plan's Mac instructions worked as written.
 
+## Independent microVM test
+
+Unmodified PageRoost at the reviewed commit booted real Firecracker guests in the emulated Ubuntu VM. This is functional evidence only. It is not a supported-platform pass, and no timing here is a performance figure.
+
+| Case | Result | Observed |
+| --- | --- | --- |
+| `doctor`, then C create, build, test, stats, destroy | PASS | `PASS vector length`, no slot or jail left |
+| `client.py`, `idle.py`, `checkpoint.py`, `adaptive.py` | PASS | All exit 0, including `PASS adaptive lifecycle` |
+| Duplicate, changed and older job IDs | PASS | Same result, `conflict`, `rejected` |
+| Job around suspend, and during a save | PASS | Jobs ran once in the same guest |
+| Lease expiry while parked, and during a save | PASS | Session removed. One late run did not hit the save window and is not counted. |
+| Supervisor killed while parked | PASS | `recover --resume` kept the guest and job history |
+| Supervisor killed mid-save or while warm | PASS | Resume refused, discard worked |
+| Memory corrupted. Memory, state or manifest truncated | PASS | Resume refused, discard worked |
+| State damaged under a live supervisor | PASS | `restore_failed`, clean destroy |
+| VMM killed early in a restore | PASS | Next run succeeded |
+| **Restore misses its 4 s check** | **FAIL** | Permanently unusable, finding 1 |
+| **Brief low disk space** | **FAIL** | Checkpoints disabled for the lease, finding 2 |
+| **Full disk during a save** | **FAIL** | Partial files left, finding 2 |
+| Slot limit | PASS | Ninth create refused, freed slot reusable |
+| Malformed and oversized requests | PASS | Refused, API stayed up |
+| Socket and jail permissions | PASS | Other users refused, no TCP listener |
+| API server killed mid-job | PASS | Same ID returned one result |
+| Leftovers after destroy | PASS | None. An earlier check had matched its own command and was corrected. |
+| Adaptive deferral after a quick return | NOT RUN | The example had already checkpointed at 2.5 s |
+| C++ and shell runtimes, Linux-only Rust unit tests | NOT RUN | |
+
+The emulator had faults of its own: one clock mode froze the guest, the outer Linux panicked once under tracing, and one VM hung. The cases from the hung VM were rerun on a fresh disk.
+
 ## Coverage gaps
 
-- The disk-full and restore-timeout cases above, on real KVM.
+- Everything in the microVM table, on real KVM hardware. That includes Intel VT-x, all latency and memory claims, and how often finding 1 occurs under load.
+- Several guests working at once, long runs and recovery after a host reboot.
+- Adaptive deferral, C++ and shell guests, and the Docker image.
 - Guest wall-clock time after a long checkpoint. I found no host-to-guest time sync, and M22, M23 and M27 do not mention it.
 - The optional balloon, CPU placement and build-admission policies got a lighter read. They are off by default.
 - Dependencies were not checked against an advisory database.
