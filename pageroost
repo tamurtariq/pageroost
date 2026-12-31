@@ -10,7 +10,7 @@ runtime=c
 if [[ -f "$checkout/PACKAGE.sha256" ]]; then
     packaged=true
     bin="$checkout/libexec/pageroost"
-    cache="$HOME/.cache/pageroost/v0.1.1"
+    cache="$HOME/.cache/pageroost/v0.1.2"
 fi
 
 prerequisites() {
@@ -98,7 +98,7 @@ case ${1:-help} in
         ;;
     help|-h|--help)
         if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
-        echo 'PageRoost v0.1.1 developer preview · trusted local coding sessions'
+        echo 'PageRoost v0.1.2 developer preview · trusted local coding sessions'
         echo '  ./pageroost init             Prepare the guest as a normal user'
         echo '  ./pageroost init --runtime python    Choose c, cpp, python, shell or benchmark'
         echo '  ./pageroost create app --runtime python --workspace ./my-project'

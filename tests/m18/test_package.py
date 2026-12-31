@@ -59,7 +59,7 @@ class Package(unittest.TestCase):
         archive = self.top / "input.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(self.source, arcname="payload")
-        script = package.installer(ROOT / "scripts/get-pageroost.sh", self.out, "0.1.1", archive)
+        script = package.installer(ROOT / "scripts/get-pageroost.sh", self.out, "0.1.2", archive)
         functions, token, _ = script.read_text().rpartition('\nmain "$@"')
         self.assertTrue(token)
 

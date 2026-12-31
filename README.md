@@ -1,32 +1,30 @@
 # PageRoost
 
-**v0.1.1 developer preview** · [Download](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.1) · [Installation](docs/install.md) · [Release notes](docs/release-v0.1.1.md) · [MIT license](LICENSE)
+**v0.1.2 developer preview** · [Download](https://github.com/tamurtariq/pageroost/releases/tag/v0.1.2) · [Installation](docs/install.md) · [Release notes](docs/release-v0.1.2.md) · [MIT license](LICENSE)
 
-PageRoost runs your C project in a local Firecracker microVM. Import a directory, compile it and run its tests. The session keeps build outputs between commands and discards its private disk when you destroy it. A Rust PID 1 runs bounded tools over virtio-vsock.
+PageRoost gives a developer or AI agent a local Firecracker microVM for a trusted project. Choose a C, C++, Python or shell guest, import a directory and run build and test commands. Each session keeps its own working files, build outputs and job history. The model and orchestrator stay on the host.
 
-The long-term goal is a lightweight Linux guest for developers, AI agents and orchestrators. The model runs outside the guest. The systems question is how little host memory a waiting workspace can use while keeping the next tool call fast. This preview supports trusted local projects.
+Each [runtime image](docs/m20.md) carries one toolchain and a Rust PID 1. The [local agent API](docs/m21.md) supports bounded jobs, cancellation and renewable leases. For long waits between tool calls, choose how much memory to retain.
 
-**M20 source build** · [Choose C, C++, Python, shell or the separate benchmark guest](docs/m20.md). Prepare a profile with `./pageroost init --runtime python`, then use `./pageroost create app --runtime python --workspace ./examples/python`. The v0.1.1 downloads below retain their original C profile.
-
-**M21 source build** · [Run the local agent API](docs/m21.md). Start `./pageroost serve --workspace-root ./examples` after preparing the Python profile from this checkout. In a second terminal run `python3 examples/agent/client.py`. Agents can renew leases, cancel work and reconnect to a running guest after a server crash.
-
-**M22 source build** · [Suspend idle guests and resume on demand](docs/m22.md). Supply an optional `idle_ms` when creating an API session. Try `python3 examples/agent/idle.py` with the server above. The VM keeps its memory and releases clean backing-file cache. The Python guest now includes precompiled startup modules.
-
-**M23 source build** · [Checkpoint long-idle agents](docs/m23.md). Add `snapshot_ms` to a suspendable session to save its state and stop Firecracker between jobs. Try `python3 examples/agent/checkpoint.py`. Restoring takes longer than an in-place resume and requires the same Linux boot.
+| Session policy | API create options | What happens while idle |
+| --- | --- | --- |
+| Warm (default) | Omit both thresholds | Firecracker stays running with native free-page reporting. |
+| [Suspend](docs/m22.md) | `idle_ms=5000` | Pause the vCPU and trim private file cache for quick resume. |
+| [Checkpoint](docs/m23.md) | `idle_ms=5000, snapshot_ms=120000` with a longer lease | Save RAM and device state to disk, then stop Firecracker. Wake takes longer. Recovery requires the same Linux boot. |
 
 ## Try a local coding session
 
 Use x86-64 Ubuntu 24.04 or 26.04 with KVM, systemd and sudo. WSL2 requires nested virtualization. Run this as a normal user in Ubuntu. It downloads and runs the versioned release installer, installs missing C tools and checks the host. See the [manual verification option](docs/install.md#review-the-installer-before-running-it) to inspect it first.
 
 ```bash
-curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.1.1/get-pageroost.sh | bash
+curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.1.2/get-pageroost.sh | bash
 ```
 
 The package includes a prebuilt guest kernel and Rust tools. After installation, run the example.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.1/examples/vector"
+pageroost create demo --workspace "$HOME/.local/share/pageroost/0.1.2/examples/vector"
 pageroost build demo
 pageroost test demo
 pageroost stats demo
@@ -38,9 +36,26 @@ Expect `PASS vector length`. Substitute your own project directory for the examp
 
 Use **trusted projects only**. Recipes execute in the guest. Import takes a one-time copy, so changes stay in the guest until destroy discards the writable disk. Native free-page reporting is the default. Omit `--workspace` for the [bundled coding exercise](docs/m14.md).
 
+## Try an agent session
+
+The installer prepares C. Add Python and start the API as the same user.
+
+```bash
+pageroost init --runtime python
+pageroost serve --workspace-root "$HOME/.local/share/pageroost/0.1.2/examples"
+```
+
+In a second terminal, run the example below. It builds the Python project, waits for a checkpoint, restores the guest, checks job history and runs the tests.
+
+```bash
+python3 "$HOME/.local/share/pageroost/0.1.2/examples/agent/checkpoint.py"
+```
+
+Stop the server with Ctrl+C. Use only trusted local code. Checkpoints can contain secrets in plaintext. Destroying a session discards its private disk and saved state.
+
 ## Docker, Nix and Cargo
 
-For one disposable build on x86-64 Linux, see the [Docker setup and permissions](docs/m19.md#one-disposable-build-with-docker). The helper supplies `--device /dev/kvm`, `SYS_ADMIN`, a scoped seccomp profile and a read-only project mount. Review and load the supplied AppArmor profile on AppArmor hosts first. Use only trusted code on a dedicated development host.
+The Dockerfile and GHCR image still use the **v0.1.1 C runner**. For one disposable build on x86-64 Linux, see the [Docker setup and permissions](docs/m19.md#one-disposable-build-with-docker). The helper supplies `--device /dev/kvm`, `SYS_ADMIN`, a scoped seccomp profile and a read-only project mount. Review and load the supplied AppArmor profile on AppArmor hosts first. Use only trusted code on a dedicated development host.
 
 ```bash
 docker build -t pageroost:local .
@@ -51,9 +66,11 @@ The [distribution guide](docs/m19.md) covers the [public GHCR image](https://git
 
 ## Recover after a crash
 
-Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use `destroy` for live sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
+Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroost recover demo`. For a [parked, unexpired checkpoint](docs/m23.md#storage-and-recovery), use `pageroost recover demo --resume` in a separate terminal. If you accept losing the private disk, `pageroost recover demo --discard` can reclaim a verified orphan and release its slot. Use the agent API to destroy leased sessions. See [recovery, limits and test evidence](docs/m16.md) before handling an unavailable or unverified session.
 
 ## Research milestones
+
+The [M23 one-hour WSL2 comparison](docs/m23.md#wsl2-ac-benchmark-december-31-2026) measured 75.1 MiB across four checkpointed sessions versus 539.9 MiB with M22 suspension. Mean memory fell 43.0% across the workload. P99 client resume increased from 9.4 to 674.4 ms. All 928 restores passed. Use checkpoints when long idle periods justify the extra disk I/O, CPU time and wake latency.
 
 The [M22 eight-session AC pilot](docs/m22.md#final-implementation) measured 1,065 MiB idle with suspension versus 1,792 MiB on M21. Almost all of the savings came from file cache and kernel memory. P99 readiness rose from 19.3 to 32.5 ms. P99 time to the first verified project test fell from 689 to 134 ms with the revised host and Python guest. Suspension remains opt-in.
 

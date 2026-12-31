@@ -5,7 +5,7 @@ on:
       tag:
         description: Existing draft preview tag using Linux 6.12.123
         type: string
-        default: v0.1.1
+        default: v0.1.2
         required: true
 
 permissions: {}

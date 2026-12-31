@@ -31,7 +31,7 @@ jobs:
           python -m unittest discover -s tests/m18
           python -m unittest discover -s tests/m20
           python -m unittest discover -s tests/m22
-          python -m py_compile examples/agent/client.py examples/agent/idle.py
+          python -m py_compile examples/agent/client.py examples/agent/idle.py examples/agent/checkpoint.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

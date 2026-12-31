@@ -5,7 +5,7 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = ["crates-io"]
-description = "PageRoost host CLI for building and testing trusted C workspaces in local Firecracker microVMs"
+description = "PageRoost host CLI for building and testing trusted agent workspaces in local Firecracker microVMs"
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
@@ -14,8 +14,8 @@ categories = ["command-line-utilities", "development-tools"]
 include = ["src/**/*.rs", "src/vm/workspace.py", "README.md", "LICENSE"]
 
 [dependencies]
-pr-policy = { package = "pageroost-policy", version = "=0.1.1", path = "../policy" }
-pr-protocol = { package = "pageroost-protocol", version = "=0.1.1", path = "../protocol" }
+pr-policy = { package = "pageroost-policy", version = "=0.1.2", path = "../policy" }
+pr-protocol = { package = "pageroost-protocol", version = "=0.1.2", path = "../protocol" }
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 serde.workspace = true
