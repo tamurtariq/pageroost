@@ -70,7 +70,7 @@ Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroo
 
 ## Research milestones
 
-[M24 source work](docs/m24.md) reduces repeated checkpoint verification work and adds bounded read-ahead for restore. The published v0.1.2 package uses M23. The M24 comparison requires a complete AC-powered run.
+The [M24 WSL2 comparison](docs/m24.md) measured 81% less CPU per round and 43% less average memory than M23 at eight sessions. P99 resume improved at four sessions but rose from 661 to 760 ms at eight. All three versions completed the eight-slot limit. Keep in-place suspension for interactive work and opt into checkpoints for long waits. The published v0.1.2 package uses M23.
 
 The [M23 one-hour WSL2 comparison](docs/m23.md#wsl2-ac-benchmark-december-31-2026) measured 75.1 MiB across four checkpointed sessions versus 539.9 MiB with M22 suspension. Mean memory fell 43.0% across the workload. P99 client resume increased from 9.4 to 674.4 ms. All 928 restores passed. Use checkpoints when long idle periods justify the extra disk I/O, CPU time and wake latency.
 
