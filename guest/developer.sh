@@ -42,8 +42,11 @@ case "$runtime" in
                 mkdir -p "$root$base/c++"
                 cp -a "$prefix$base/c++/$major" "$root$base/c++/"
             done
-            install -m644 "$prefix$gccdir/libstdc++.so" "$root$gccdir/libstdc++.so"
+            # The staged -dev package's linker symlink points outside the
+            # extracted packages. Build the link against the guest's own ABI
+            # library, which comes from the installed Ubuntu runtime.
             install_file "/usr/lib/$multi/libstdc++.so.6" 644
+            ln -sr "$root/usr/lib/$multi/libstdc++.so.6" "$root$gccdir/libstdc++.so"
         fi
         ;;
     python)

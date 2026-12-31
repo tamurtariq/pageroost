@@ -79,12 +79,19 @@ case ${1:-help} in
                 PAGEROOST_CACHE="$cache/base" bash scripts/firecracker.sh
             fi
         fi
+        base_cache=$cache
         if [[ $runtime != c ]]; then cache="$cache/runtimes/$runtime"; fi
         if $packaged; then
             sha256sum --check --quiet PACKAGE.sha256
             echo 'Using the verified prebuilt Linux guest kernel.'
             export PAGEROOST_CACHE="$cache" PAGEROOST_CODING=1 PAGEROOST_M3=1
             export PAGEROOST_M10=1 PAGEROOST_WORKSPACES=1
+            # Share the initial download across profiles. The setup script
+            # checks the pinned digest again before extracting the tools.
+            if [[ $runtime != c && -f $base_cache/fc.tgz && ! -e $cache/fc.tgz ]]; then
+                mkdir -p -m700 "$cache"
+                cp "$base_cache/fc.tgz" "$cache/fc.tgz"
+            fi
             bash scripts/firecracker.sh
             bash guest/build.sh --packaged
         else
