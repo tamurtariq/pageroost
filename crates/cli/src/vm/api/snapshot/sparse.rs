@@ -55,6 +55,41 @@ fn visit(
     Ok(())
 }
 
+fn copy_range(previous: &File, delta: &File, range: Range<u64>) -> Result<()> {
+    let mut at = range.start;
+    while at < range.end {
+        let mut src = at as i64;
+        let mut dst = src;
+        // SAFETY: both regular files stay open. Offsets are independent
+        // stack values and the range lies inside one unchanged extent.
+        let n = unsafe {
+            libc::copy_file_range(
+                previous.as_raw_fd(),
+                &mut src,
+                delta.as_raw_fd(),
+                &mut dst,
+                (range.end - at) as usize,
+                0,
+            )
+        };
+        if n <= 0 {
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                match e.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::EXDEV | libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL) => {}
+                    _ => return Err(e.into()),
+                }
+            }
+            return visit(previous, at..range.end, |off, data| {
+                delta.write_all_at(data, off)
+            });
+        }
+        at += n as u64;
+    }
+    Ok(())
+}
+
 pub(super) fn merge(previous: &File, delta: &File, len: u64) -> Result<()> {
     // Freeze the hole map before filling it. Never write to a live MAP_PRIVATE backing.
     delta.sync_all()?;
@@ -68,7 +103,7 @@ pub(super) fn merge(previous: &File, delta: &File, len: u64) -> Result<()> {
             }
             let end = changes.get(i).map_or(range.end, |r| r.start.min(range.end));
             if end > at {
-                visit(previous, at..end, |off, data| delta.write_all_at(data, off))?;
+                copy_range(previous, delta, at..end)?;
                 at = end;
             } else {
                 at = changes[i].end;
@@ -79,20 +114,33 @@ pub(super) fn merge(previous: &File, delta: &File, len: u64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn digest(file: &File, len: u64) -> Result<String> {
-    let mut h = Sha256::new();
-    h.update(len.to_le_bytes());
+fn hash_ranges(file: &File, len: u64, mut update: impl FnMut(&[u8])) -> Result<()> {
+    update(&len.to_le_bytes());
     let ranges = extents(file, len)?;
     ensure!(!ranges.is_empty(), "empty RAM snapshot");
     for r in ranges {
-        h.update(r.start.to_le_bytes());
-        h.update(r.end.to_le_bytes());
+        update(&r.start.to_le_bytes());
+        update(&r.end.to_le_bytes());
         visit(file, r, |_, bytes| {
-            h.update(bytes);
+            update(bytes);
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+pub(super) fn legacy_digest(file: &File, len: u64) -> Result<String> {
+    let mut h = Sha256::new();
+    hash_ranges(file, len, |buf| h.update(buf))?;
     Ok(format!("{:x}", h.finalize()))
+}
+
+pub(super) fn digest(file: &File, len: u64) -> Result<String> {
+    let mut h = blake3::Hasher::new();
+    hash_ranges(file, len, |buf| {
+        h.update(buf);
+    })?;
+    Ok(h.finalize().to_hex().to_string())
 }
 
 #[test]
@@ -124,6 +172,18 @@ fn fills_only_holes_and_preserves_dirty_zeroes() -> Result<()> {
         assert_eq!(bytes, [n; 4096]);
     }
     let expected = digest(&delta, 8 * 4096)?;
+    let mut old = Sha256::new();
+    old.update((8u64 * 4096).to_le_bytes());
+    old.update(0u64.to_le_bytes());
+    old.update((8u64 * 4096).to_le_bytes());
+    for b in [42, 0, 42, 7, 7, 7, 7, 42] {
+        old.update([b; 4096]);
+    }
+    assert_eq!(
+        legacy_digest(&delta, 8 * 4096)?,
+        format!("{:x}", old.finalize())
+    );
+    assert_ne!(legacy_digest(&delta, 8 * 4096)?, expected);
     delta.write_all_at(&[33], 22)?;
     assert_ne!(digest(&delta, 8 * 4096)?, expected);
     assert!(digest(&delta, 7 * 4096).is_err());

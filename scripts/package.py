@@ -45,7 +45,13 @@ def notices(dest, musl):
     for pkg in packages:
         if not pkg["source"]:
             continue
-        if "MIT" not in pkg["license"]:
+        # BLAKE3 1.8.9 also distributes its pure Rust implementation under
+        # CC0. Include the complete upstream license set with the package.
+        blake = (pkg["name"], pkg["version"]) == ("blake3", "1.8.9")
+        if blake and ("CC0-1.0" not in pkg["license"].split(" OR ") or
+                      not (Path(pkg["manifest_path"]).parent / "LICENSE_CC0").is_file()):
+            raise ValueError("Missing BLAKE3 notice")
+        if not blake and "MIT" not in pkg["license"]:
             raise ValueError(f"Review new license for {pkg['name']}")
         files = list(Path(pkg["manifest_path"]).parent.glob("LICENSE*"))
         if not files:

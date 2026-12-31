@@ -131,7 +131,7 @@ pub fn restore(root: &Path) -> Result<()> {
     put(
         root,
         "/snapshot/load",
-        json!({"snapshot_path":"/state","mem_backend":{"backend_type":"File","backend_path":"/memory"},"track_dirty_pages":true,"resume_vm":false}),
+        json!({"snapshot_path":"/state","mem_backend":{"backend_type":"File","backend_path":"/memory"},"track_dirty_pages":true,"resume_vm":true}),
     )
 }
 

@@ -130,6 +130,7 @@ pub(in crate::vm) struct Timer {
     idle: Option<u64>,
     trimmed: bool,
     failed: bool,
+    pub(super) cache: super::snapshot::Cache,
 }
 
 pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Option<Timer>> {
@@ -163,6 +164,7 @@ pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Optio
         idle,
         trimmed: false,
         failed: false,
+        cache: Default::default(),
     }))
 }
 
@@ -174,14 +176,16 @@ impl Timer {
             idle: lease.config.idle_ms,
             trimmed: true,
             failed: false,
+            cache: Default::default(),
         }
     }
     pub(super) fn expired(&mut self, jail: &mut super::super::Jail) -> Result<bool> {
         let slot = jail.slot;
-        if Instant::now() < self.next
-            && (jail.child.is_some()
-                || !Path::new(slot.base).join("restore.request").try_exists()?)
-        {
+        if jail.child.is_none() {
+            if now()? < self.until && !Path::new(slot.base).join("restore.request").try_exists()? {
+                return Ok(false);
+            }
+        } else if Instant::now() < self.next {
             return Ok(false);
         }
         self.next =
@@ -200,7 +204,11 @@ impl Timer {
             if now()? >= self.until {
                 return Ok(true);
             }
-            super::snapshot::service(jail, &gate)?;
+            super::snapshot::service(jail, &gate, &mut self.cache)?;
+            drop(gate);
+            if jail.child.is_some() {
+                self.cache.learn(slot);
+            }
             return Ok(false);
         }
         if now()? < self.until {
@@ -210,7 +218,7 @@ impl Timer {
                     && super::idle::marked(&gate)?
                     && super::snapshot::due(&gate, ms)?
                 {
-                    if let Err(error) = super::snapshot::save(jail, &gate) {
+                    if let Err(error) = super::snapshot::save(jail, &gate, &mut self.cache) {
                         if super::snapshot::saved(&gate)? {
                             return Err(error);
                         }

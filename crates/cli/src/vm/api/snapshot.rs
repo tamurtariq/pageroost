@@ -1,7 +1,9 @@
 //! A checkpoint belongs to one lease and is consumed before admitting work.
 //! Only the supervisor starts or reaps Firecracker. The API requests a wake
 //! under the session gate, then releases it while the supervisor does I/O.
+mod hints;
 mod sparse;
+mod wait;
 use super::{
     idle,
     lease::{Config, Gate, Timer, now},
@@ -77,10 +79,68 @@ fn stamp(path: &Path) -> Result<Value> {
     ]))
 }
 
-fn binding(g: &Gate, s: Slot) -> Result<Value> {
+// Verified in the private, locked jail. Check for replacement and in-place
+// changes on every use. Never deserialize executable trust from a manifest.
+#[derive(Default)]
+pub(super) struct Cache {
+    executables: Option<[Value; 2]>,
+    root_image: Option<(Value, String)>,
+    hints: Option<hints::Hints>,
+}
+
+impl Cache {
+    // Learn once per supervisor, after admitting the client again. Late
+    // touches by the first tool only affect which ranges get advice.
+    pub(super) fn learn(&mut self, slot: Slot) {
+        self.hints
+            .get_or_insert_with(|| hints::Hints::learn(&Path::new(slot.root).join("memory")));
+    }
+    fn verify_tools(&mut self, base: &Path) -> Result<()> {
+        let jailer = base.join("bin/jailer");
+        let fc = base.join("bin/firecracker");
+        let keys = [stamp(&jailer)?, stamp(&fc)?];
+        if self.executables.as_ref() != Some(&keys) {
+            pin(&jailer, JAILER)?;
+            pin(&fc, FC)?;
+            ensure!(
+                keys == [stamp(&jailer)?, stamp(&fc)?],
+                "VMM tools changed during verification"
+            );
+            self.executables = Some(keys);
+        }
+        Ok(())
+    }
+
+    fn root_digest(&mut self, path: &Path) -> Result<String> {
+        let key = stamp(path)?;
+        if let Some((old, digest)) = &self.root_image {
+            ensure!(*old == key, "read-only root changed");
+            return Ok(digest.clone());
+        }
+        let digest = fast_digest(path)?;
+        ensure!(key == stamp(path)?, "root changed during verification");
+        self.root_image = Some((key, digest.clone()));
+        Ok(digest)
+    }
+}
+
+fn fast_digest(path: &Path) -> Result<String> {
+    let mut h = blake3::Hasher::new();
+    h.update_reader(file(path)?)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+
+fn version(committed: &Value) -> Result<u64> {
+    match committed["binding"]["version"].as_u64() {
+        Some(v @ (1 | 2)) => Ok(v),
+        _ => anyhow::bail!("unknown checkpoint version"),
+    }
+}
+
+fn binding(g: &Gate, s: Slot, version: u64) -> Result<Value> {
     let root = Path::new(s.root);
     Ok(json!({
-        "version":1,"slot":s.name,"name":g.lease.name,"generation":g.lease.generation,"config":g.lease.config,
+        "version":version,"slot":s.name,"name":g.lease.name,"generation":g.lease.generation,"config":g.lease.config,
         "host":fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim(),
         "memory":stamp(&root.join("memory"))?,"work":stamp(&root.join("work.ext4"))?,
         "root":stamp(&root.join("rootfs.ext4"))?,"state":sha(&root.join("state"))?,
@@ -88,25 +148,38 @@ fn binding(g: &Gate, s: Slot) -> Result<Value> {
     }))
 }
 
-fn manifest(g: &Gate, s: Slot) -> Result<Value> {
+fn manifest(g: &Gate, s: Slot, version: u64, cache: &mut Cache) -> Result<Value> {
     let root = Path::new(s.root);
     for name in ["state", "work.ext4", "rootfs.ext4"] {
         file(&root.join(name))?.sync_all()?;
     }
     let memory = file(&root.join("memory"))?;
     memory.sync_all()?;
-    Ok(json!({
-        "binding":binding(g,s)?, "memory":sparse::digest(&memory,RAM)?,
-        "workspace":sha(&root.join("work.ext4"))?,"rootfs":sha(&root.join("rootfs.ext4"))?
-    }))
+    let work = root.join("work.ext4");
+    let image = root.join("rootfs.ext4");
+    let (mem, workspace, rootfs) = match version {
+        1 => (
+            sparse::legacy_digest(&memory, RAM)?,
+            sha(&work)?,
+            sha(&image)?,
+        ),
+        2 => (
+            sparse::digest(&memory, RAM)?,
+            fast_digest(&work)?,
+            cache.root_digest(&image)?,
+        ),
+        _ => anyhow::bail!("unknown checkpoint version"),
+    };
+    Ok(json!({"binding":binding(g,s,version)?,"memory":mem,"workspace":workspace,"rootfs":rootfs}))
 }
 
-pub(super) fn save(j: &mut Jail, g: &Gate) -> Result<()> {
+pub(super) fn save(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     let _flight = g.flight()?;
     g.admit(&g.lease.generation)?;
     let root = Path::new(j.slot.root);
     ensure!(transport::paused(root)?, "not paused");
     recovery::reserve_space()?;
+    cache.verify_tools(&g.base)?;
     transport::snapshot(root)?;
     let next = root.join("save-memory");
     let ram = root.join("memory");
@@ -116,7 +189,7 @@ pub(super) fn save(j: &mut Jail, g: &Gate) -> Result<()> {
     }
     fs::rename(next, ram)?;
     fs::rename(root.join("save-state"), root.join("state"))?;
-    let data = manifest(g, j.slot)?;
+    let data = manifest(g, j.slot, 2, cache)?;
     File::open(root)?.sync_all()?;
     let tmp = g.base.join("checkpoint.new");
     let mut out = File::create_new(&tmp)?;
@@ -134,17 +207,16 @@ pub(super) fn save(j: &mut Jail, g: &Gate) -> Result<()> {
     Ok(())
 }
 
-fn load(j: &mut Jail, g: &Gate) -> Result<()> {
+fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     let s = j.slot;
     let root = Path::new(s.root);
     g.admit(&g.lease.generation)?;
     let committed: Value = serde_json::from_slice(&fs::read(g.base.join(COMMIT))?)?;
     ensure!(
-        committed["binding"] == binding(g, s)?,
+        committed["binding"] == binding(g, s, version(&committed)?)?,
         "snapshot integrity mismatch"
     );
-    pin(&g.base.join("bin/jailer"), JAILER)?;
-    pin(&g.base.join("bin/firecracker"), FC)?;
+    cache.verify_tools(&g.base)?;
     for name in [
         "api.sock",
         "vsock.sock",
@@ -160,7 +232,17 @@ fn load(j: &mut Jail, g: &Gate) -> Result<()> {
             fs::remove_file(path)?;
         }
     }
-    j.start()?;
+    if let Some(hints) = &cache.hints {
+        // Submit advisory reads alongside the jailer's ownership syncs.
+        // Thread creation failure falls back to ordinary demand paging.
+        thread::scope(|scope| {
+            let _advice =
+                thread::Builder::new().spawn_scoped(scope, || hints.prefetch(&root.join("memory")));
+            j.start()
+        })?;
+    } else {
+        j.start()?;
+    }
     let deadline = Instant::now() + Duration::from_secs(4);
     while let Err(e) = transport::ready(root) {
         j.check()?;
@@ -172,7 +254,6 @@ fn load(j: &mut Jail, g: &Gate) -> Result<()> {
         "restore privilege drop failed"
     );
     transport::restore(root)?;
-    transport::pause(root, false)?;
     let deadline = Instant::now() + Duration::from_secs(4);
     let status = loop {
         match job(root, &g.lease.generation, Work::Status) {
@@ -192,11 +273,11 @@ fn load(j: &mut Jail, g: &Gate) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn service(j: &mut Jail, g: &Gate) -> Result<()> {
+pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     if !g.base.join(REQUEST).try_exists()? {
         return Ok(());
     }
-    let result = load(j, g);
+    let result = load(j, g, cache);
     fs::remove_file(g.base.join(REQUEST))?;
     if let Err(err) = result {
         j.reap()?;
@@ -243,11 +324,12 @@ pub(in crate::vm) fn resume(slot: Slot, lease: File) -> Result<()> {
         "no parked checkpoint"
     );
     let committed: Value = serde_json::from_slice(&fs::read(gate.base.join(COMMIT))?)?;
+    let mut timer = Timer::parked(&gate.lease);
     ensure!(
-        committed == manifest(&gate, slot)?,
+        committed == manifest(&gate, slot, version(&committed)?, &mut timer.cache)?,
         "snapshot integrity mismatch"
     );
-    let timer = Timer::parked(&gate.lease);
+    timer.cache.verify_tools(&gate.base)?;
     gate.admit(&boot)?;
     recovery::record(slot, &lease, false, None)?;
     if gate.base.join(REQUEST).try_exists()? {
@@ -271,6 +353,7 @@ pub(in crate::vm) fn resume(slot: Slot, lease: File) -> Result<()> {
 pub(in crate::vm) fn supervise(j: &mut Jail, mut timer: Timer, boot: String) -> Result<String> {
     let s = j.slot;
     let base = Path::new(s.base);
+    let mut watcher = None;
     while !base.join("stopping").try_exists()? && !STOP.load(Ordering::Relaxed) {
         if j.child.is_some() {
             j.check()?;
@@ -281,11 +364,15 @@ pub(in crate::vm) fn supervise(j: &mut Jail, mut timer: Timer, boot: String) -> 
             }
             break;
         }
-        thread::sleep(Duration::from_millis(if j.child.is_some() {
-            25
+        if j.child.is_some() {
+            thread::sleep(Duration::from_millis(25));
         } else {
-            5
-        }));
+            let watch = watcher.get_or_insert_with(|| wait::Watch::open(base).ok());
+            if watch.as_mut().is_none_or(|w| w.wait(base).is_err()) {
+                // Environments with inotify disabled can still restore.
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
     if j.child.is_some() {
         idle::wake(&Gate::open(s)?, s)?;
@@ -296,4 +383,51 @@ pub(in crate::vm) fn supervise(j: &mut Jail, mut timer: Timer, boot: String) -> 
         j.wait()?;
     }
     Ok(boot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_and_current_bindings_are_explicit() {
+        for n in [1, 2] {
+            assert_eq!(version(&json!({"binding":{"version":n}})).unwrap(), n);
+        }
+        for v in [
+            json!({}),
+            json!({"binding":{"version":3}}),
+            json!({"binding":{"version":"2"}}),
+        ] {
+            assert!(version(&v).is_err());
+        }
+    }
+
+    #[test]
+    fn changed_inputs_invalidate_cached_verification() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("pr-pin-{}", std::process::id()));
+        fs::create_dir(&base)?;
+        fs::create_dir(base.join("bin"))?;
+        let root = base.join("root");
+        fs::write(&root, b"abcd")?;
+        let mut cache = Cache::default();
+        assert_eq!(
+            cache.root_digest(&root)?,
+            blake3::hash(b"abcd").to_hex().to_string()
+        );
+        fs::write(base.join("new"), b"efgh")?;
+        fs::rename(base.join("new"), &root)?;
+        assert!(cache.root_digest(&root).is_err());
+        let jailer = base.join("bin/jailer");
+        let fc = base.join("bin/firecracker");
+        fs::write(&jailer, b"stub")?;
+        fs::write(&fc, b"stub")?;
+        assert!(cache.verify_tools(&base).is_err());
+        cache.executables = Some([stamp(&jailer)?, stamp(&fc)?]);
+        cache.verify_tools(&base)?;
+        fs::write(&fc, b"changed")?;
+        assert!(cache.verify_tools(&base).is_err());
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
 }

@@ -70,6 +70,8 @@ Use `pageroost list` to check the slot. Inspect abandoned sessions with `pageroo
 
 ## Research milestones
 
+[M24 source work](docs/m24.md) reduces repeated checkpoint verification work and adds bounded read-ahead for restore. The published v0.1.2 package uses M23. The M24 comparison requires a complete AC-powered run.
+
 The [M23 one-hour WSL2 comparison](docs/m23.md#wsl2-ac-benchmark-december-31-2026) measured 75.1 MiB across four checkpointed sessions versus 539.9 MiB with M22 suspension. Mean memory fell 43.0% across the workload. P99 client resume increased from 9.4 to 674.4 ms. All 928 restores passed. Use checkpoints when long idle periods justify the extra disk I/O, CPU time and wake latency.
 
 The [M22 eight-session AC pilot](docs/m22.md#final-implementation) measured 1,065 MiB idle with suspension versus 1,792 MiB on M21. Almost all of the savings came from file cache and kernel memory. P99 readiness rose from 19.3 to 32.5 ms. P99 time to the first verified project test fell from 689 to 134 ms with the revised host and Python guest. Suspension remains opt-in.
