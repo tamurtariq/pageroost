@@ -2,6 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
+| [M26](m26.md) · source experiment | Four and eight sessions on WSL2 | Eight-session p99 resume fell from 3,129 ms on M25 to 1,013 ms with zero limit events. M24 resumed faster at 477 ms and hit the limit. |
 | [M25](m25.md) · source experiment | Four and eight sessions on WSL2 | At eight sessions, 881 memory-limit events fell to zero. Pooled p99 resume rose from 1.67 to 3.47 seconds. |
 | [M24](m24.md) · source experiment | Repeated saves and restores | At eight sessions the candidate used 81% less CPU per round than M23, with slower p99 resume. |
 | [M23](m23.md) · v0.1.2 | Four sessions, one-hour checkpoint soak | 928 successful restores. Idle charge fell from 539.9 to 75.1 MiB versus suspension. |
@@ -20,7 +21,7 @@ Each row compares controls from the same study. Fleet size, fixtures, idle windo
 | Transport and scheduling | [M7 vsock](m7.md) · [M8 CPU placement](m8.md) · [M9 adaptive placement](m9.md) · [M10 guest profiling](m10.md) · [M11 host profiling](m11.md) · [M12 staggering](m12.md) · [M13 admission](m13.md) |
 | Developer preview | [M14 sessions](m14.md) · [M15 imports](m15.md) · [M16 recovery](m16.md) · [M17 packaging](m17.md) · [M18 bootstrap](m18.md) · [M19 distribution](m19.md) |
 | Agent lifecycle | [M20 guest profiles](m20.md) · [M21 agent API](m21.md) · [M22 suspension](m22.md) · [M23 checkpoints](m23.md) |
-| Source experiments after v0.1.2 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) |
+| Source experiments after v0.1.2 | [M24 restore and CPU](m24.md) · [M25 checkpoint scheduling](m25.md) · [M26 restore latency](m26.md) |
 
 ## Research milestones
 

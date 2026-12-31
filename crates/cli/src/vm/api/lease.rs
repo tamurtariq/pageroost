@@ -206,8 +206,8 @@ impl Timer {
             }
             super::snapshot::service(jail, &gate, &mut self.cache)?;
             drop(gate);
-            if jail.child.is_some() {
-                self.cache.learn(slot);
+            if let Some(child) = &jail.child {
+                self.cache.learn(slot, child.id());
             }
             return Ok(false);
         }

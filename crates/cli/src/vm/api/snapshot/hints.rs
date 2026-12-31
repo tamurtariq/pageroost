@@ -1,7 +1,15 @@
 //! Optional hints only. The parked VM holds offsets, never a mapping or
 //! resident copy of the guest. No ordering or correctness depends on advice.
 use super::RAM;
-use std::{fs::File, ops::Range, os::fd::AsRawFd, path::Path};
+use std::{
+    fs::File,
+    ops::Range,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileExt, MetadataExt},
+    },
+    path::Path,
+};
 
 const PAGE: usize = 4096;
 const MAX_PAGES: usize = 4096;
@@ -31,35 +39,10 @@ impl Hints {
         Self(out)
     }
 
-    pub(super) fn learn(path: &Path) -> Self {
-        let Ok(f) = File::open(path) else {
-            return Self::default();
-        };
-        let len = RAM as usize;
-        let mut bits = vec![0u8; len / PAGE];
-        // SAFETY: inspect page residency only, without faulting in guest
-        // memory. The mapping never escapes and is not dereferenced. On
-        // supported x86-64 KVM hosts the kernel base page size is 4096.
-        let rc = unsafe {
-            let p = libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE,
-                f.as_raw_fd(),
-                0,
-            );
-            if p == libc::MAP_FAILED {
-                return Self::default();
-            }
-            let rc = libc::mincore(p, len, bits.as_mut_ptr());
-            libc::munmap(p, len);
-            rc
-        };
-        if rc != 0 {
-            return Self::default();
-        }
-        Self::from_residency(&bits)
+    pub(super) fn learn(path: &Path, pid: u32) -> Self {
+        mapped_pages(path, pid)
+            .map(|bits| Self::from_residency(&bits))
+            .unwrap_or_default()
     }
 
     pub(super) fn prefetch(&self, path: &Path) {
@@ -80,6 +63,88 @@ impl Hints {
             }
         }
     }
+}
+
+// mincore also sees speculative filesystem read-ahead. Only use the present
+// bit for pages mapped in the supervised child's private RAM file. Match by
+// device and inode because the jailer changes the path. Nothing here is
+// required for restore, including access to the child's procfs entries.
+fn mapped_pages(path: &Path, pid: u32) -> Option<Vec<u8>> {
+    let memory = path.metadata().ok()?;
+    if memory.len() != RAM {
+        return None;
+    }
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
+    let pagemap = File::open(format!("/proc/{pid}/pagemap")).ok()?;
+    let mut bits = vec![0; RAM as usize / PAGE];
+    let mut remaining = bits.len();
+    let mut buf = [0u8; 16384];
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let range = fields.next()?;
+        let _perms = fields.next()?;
+        let offset = fields.next()?;
+        let (major, minor) = fields.next()?.split_once(':')?;
+        if fields.next()?.parse::<u64>().ok()? != memory.ino()
+            || u32::from_str_radix(major, 16).ok()? != libc::major(memory.dev())
+            || u32::from_str_radix(minor, 16).ok()? != libc::minor(memory.dev())
+        {
+            continue;
+        }
+        let (start, end) = range.split_once('-')?;
+        let hex = |s| usize::from_str_radix(s, 16).ok();
+        let start = hex(start)?;
+        let count = hex(end)?.checked_sub(start)? / PAGE;
+        remaining = remaining.checked_sub(count)?;
+        let first = hex(offset)? / PAGE;
+        let out = bits.get_mut(first..first.checked_add(count)?)?;
+        let mut at = (start / PAGE * 8) as u64;
+        for chunk in out.chunks_mut(buf.len() / 8) {
+            let data = &mut buf[..chunk.len() * 8];
+            pagemap.read_exact_at(data, at).ok()?;
+            for (bit, entry) in chunk.iter_mut().zip(data.chunks_exact(8)) {
+                // Linux x86-64 pagemap bit 63 is present.
+                *bit |= entry[7] >> 7;
+            }
+            at += data.len() as u64;
+        }
+    }
+    Some(bits)
+}
+
+#[test]
+fn learns_only_present_pages_at_the_correct_file_offset() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("pr-hints-{}", std::process::id()));
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    file.set_len(RAM).unwrap();
+    let offset = 12 * PAGE;
+    // SAFETY: use a single page in this test's private file. Only touch
+    // the mapping after checking mmap succeeded and before unmapping.
+    unsafe {
+        let ptr = libc::mmap(
+            std::ptr::null_mut(),
+            PAGE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            offset as libc::off_t,
+        );
+        assert_ne!(ptr, libc::MAP_FAILED);
+        std::ptr::write_volatile(ptr.cast::<u8>(), 1);
+        let hints = Hints::learn(&path, std::process::id());
+        assert_eq!(libc::munmap(ptr, PAGE), 0);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(hints.0.len(), 1);
+        assert_eq!(hints.0[0], offset..offset + PAGE);
+    }
+    assert!(Hints::learn(&path, std::process::id()).0.is_empty());
 }
 
 #[test]

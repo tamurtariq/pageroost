@@ -91,9 +91,9 @@ pub(super) struct Cache {
 impl Cache {
     // Learn once per supervisor, after admitting the client again. Late
     // touches by the first tool only affect which ranges get advice.
-    pub(super) fn learn(&mut self, slot: Slot) {
+    pub(super) fn learn(&mut self, slot: Slot, pid: u32) {
         self.hints
-            .get_or_insert_with(|| hints::Hints::learn(&Path::new(slot.root).join("memory")));
+            .get_or_insert_with(|| hints::Hints::learn(&Path::new(slot.root).join("memory"), pid));
     }
     fn verify_tools(&mut self, base: &Path) -> Result<()> {
         let jailer = base.join("bin/jailer");
