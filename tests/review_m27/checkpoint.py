@@ -204,6 +204,10 @@ def host(cli, cache, disk, case):
                             assert not (base / "restore.failed").exists()
                             assert not (base / "checkpoint.new").exists()
                             assert not (base / "owner.new").exists()
+                            # Simulate partial writes left before either atomic rename.
+                            for name in ("checkpoint.new", "owner.new"):
+                                with (base / name).open("xb") as staged:
+                                    staged.write(b"partial")
                             if case == "restart":
                                 vm.kill()
                                 vm.wait(5)
@@ -215,6 +219,8 @@ def host(cli, cache, disk, case):
                                 bad = sp.run([cli, "recover", "fault-test", "--resume"],
                                              capture_output=True, timeout=8)
                                 assert bad.returncode and b"integrity mismatch" in bad.stderr
+                                for name in ("checkpoint.new", "owner.new"):
+                                    assert (base / name).read_bytes() == b"partial"
                                 os.truncate(state, length)
                                 vm = sp.Popen([cli, "recover", "fault-test", "--resume"],
                                               stdout=log, stderr=sp.STDOUT)

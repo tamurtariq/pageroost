@@ -64,11 +64,19 @@ pub(super) fn record(slot: Slot, dir: &File, launching: bool, pid: Option<u32>) 
 // Allocate and sync the parked record while the old owner is still valid.
 // Only publish after the VMM is reaped, even if capture filled the volume.
 pub(super) fn prepare_park(slot: Slot, dir: &File) -> Result<()> {
-    let path = Path::new(slot.base).join("owner.park");
-    if path.try_exists()? {
-        fs::remove_file(path)?;
-    }
     stage(slot, dir, false, None, "owner.park")
+}
+
+// Only for unpublished staging names under the exclusive session lock.
+// A killed writer may leave partial bytes. Never follow or reuse its inode.
+pub(super) fn create_staging(path: &Path) -> io::Result<File> {
+    match File::create_new(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            File::create_new(path)
+        }
+        result => result,
+    }
 }
 
 pub(super) fn commit_park(slot: Slot, dir: &File) -> Result<()> {
@@ -84,7 +92,10 @@ fn commit_owner(slot: Slot, dir: &File, name: &str) -> Result<()> {
         }
         return Err(e.into());
     }
-    dir.sync_all().or_else(|_| dir.sync_all())?;
+    if let Err(e) = dir.sync_all() {
+        eprintln!("Owner directory sync failed: {e}. Durability uncertain even if retry succeeds.");
+        dir.sync_all()?;
+    }
     Ok(())
 }
 
@@ -105,7 +116,7 @@ fn stage(slot: Slot, dir: &File, launching: bool, pid: Option<u32>, name: &str) 
     };
     let base = Path::new(slot.base);
     let tmp = base.join(name);
-    let mut file = File::create_new(&tmp)?;
+    let mut file = create_staging(&tmp)?;
     let data = serde_json::to_vec(&Record {
         checksum: checksum(&owner)?,
         owner,

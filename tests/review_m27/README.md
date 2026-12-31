@@ -41,10 +41,10 @@ Install `strace` for the post-commit tests. Use one active PageRoost distributio
 | `revision` | Check doctor and the embedded guest revision. Both doctor and create must reject a different revision with valid checksums. |
 | `restore` | Miss the check after a disk write, retry with the same boot ID, replay the original build and test, checkpoint again and verify job history. |
 | `terminal` | Also damage the device state after the write. Refuse retry, surface the final state through list and stats, allow destroy. |
-| `manifest` | Exhaust the private volume during the four-second wake check. Require a retryable publication error, intact history and a subsequent checkpoint after freeing space. |
-| `restart` | Kill the supervisor during deferred publication, reject tampered state, then reattach and verify history. |
+| `manifest` | Exhaust the private volume during wake, free space and leave partial checkpoint and owner staging files. Require live retry, intact history and another checkpoint. |
+| `restart` | Leave both partial files and kill the supervisor during deferred publication. Reject tampered state before touching either file, then reattach and verify history. |
 | `committed` | Fill ext4 immediately after the manifest barrier, verify the owner transition and resume. |
-| `dirsync` | Inject EIO at the manifest directory barrier and verify the second sync and job replay. |
+| `dirsync` | Inject EIO at the manifest directory barrier and verify session continuity and job replay. This does not test power-loss durability. |
 | `burst` | Touch and free 1,344 MiB, wait for free-page reporting, defer on a 1,152 MiB volume and retry after growth. |
 | `low` | Defer on a 384 MiB volume, report the reason via CLI and API, then park without another job after growing to 3 GiB. |
 | `before` | Hide the API socket before capture, restore it, then checkpoint and test successfully. |

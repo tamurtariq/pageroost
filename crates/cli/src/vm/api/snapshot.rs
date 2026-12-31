@@ -190,7 +190,7 @@ fn manifest(g: &Gate, s: Slot, version: u64, cache: &mut Cache) -> Result<Value>
 
 fn publish(g: &Gate, data: &Value) -> Result<()> {
     let tmp = g.base.join("checkpoint.new");
-    let mut out = File::create_new(&tmp)?;
+    let mut out = recovery::create_staging(&tmp)?;
     let mut write = || -> Result<()> {
         out.write_all(&serde_json::to_vec(data)?)?;
         out.sync_all()?;
@@ -260,7 +260,7 @@ fn capture(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         if !saved(g)? {
             return Err(error);
         }
-        eprintln!("Retrying checkpoint directory sync with parked ownership: {error:#}");
+        eprintln!("Checkpoint directory sync failed: {error:#}. Durability uncertain.");
     }
     j.reap()?;
     recovery::commit_park(j.slot, &j.lease)?;
