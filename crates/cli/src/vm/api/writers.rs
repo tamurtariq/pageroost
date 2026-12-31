@@ -86,7 +86,15 @@ pub(super) fn lock(path: &Path) -> Result<Option<File>> {
     }
 }
 
-fn reserve(dir: &Path, limit: usize) -> Result<Option<File>> {
+// The previous RAM file is already charged. A merged diff may allocate
+// all guest RAM, plus a workspace undo and room for state and metadata.
+const SAVE_BYTES: u64 = super::snapshot::RAM + (64 + 16) * MIB;
+
+fn reserve(
+    dir: &Path,
+    limit: usize,
+    space: impl FnOnce() -> Result<(u64, u64)>,
+) -> Result<Option<File>> {
     // Serialize only the scan. Count higher slots too when headroom drops.
     let Some(_scan) = lock(&dir.join("pageroost-checkpoint.lock"))? else {
         return Ok(None);
@@ -105,6 +113,14 @@ fn reserve(dir: &Path, limit: usize) -> Result<Option<File>> {
             }
         }
     }
+    // Keep the scan lock across statvfs so two new writers cannot budget
+    // the same space. Conservatively count the full size of active writes.
+    let (bytes, inodes) = space()?;
+    let writers = busy as u64 + 1;
+    ensure!(
+        bytes >= SAVE_BYTES * writers && inodes >= 64 * writers,
+        "insufficient checkpoint space for {writers} writer(s) in /srv"
+    );
     Ok(permit)
 }
 
@@ -115,7 +131,11 @@ pub(super) fn acquire() -> Result<Option<File>> {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(DEFAULT)
         .clamp(1, MAX);
-    reserve(Path::new("/run"), capacity(available()).min(ceiling))
+    reserve(
+        Path::new("/run"),
+        capacity(available()).min(ceiling),
+        super::super::recovery::free_space,
+    )
 }
 
 #[cfg(test)]
@@ -154,6 +174,7 @@ mod tests {
     fn shrinking_limit_counts_surviving_writers() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("pr-writers-{}", std::process::id()));
         fs::create_dir(&dir)?;
+        let reserve = |dir: &Path, limit| super::reserve(dir, limit, || Ok((u64::MAX, 1024)));
         let a = reserve(&dir, 2)?.unwrap();
         let b = reserve(&dir, 2)?.unwrap();
         assert!(reserve(&dir, 2)?.is_none());
@@ -164,6 +185,22 @@ mod tests {
         let scan = lock(&dir.join("pageroost-checkpoint.lock"))?.unwrap();
         assert!(reserve(&dir, 4)?.is_none());
         drop(scan);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_shortage_and_other_writers_are_rechecked() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("pr-space-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let attempt = |bytes, inodes| reserve(&dir, 2, || Ok((bytes, inodes)));
+        assert!(attempt(SAVE_BYTES - 1, 64).is_err());
+        let first = attempt(SAVE_BYTES, 64)?.unwrap();
+        assert!(attempt(2 * SAVE_BYTES - 1, 128).is_err());
+        assert!(attempt(2 * SAVE_BYTES, 127).is_err());
+        assert!(attempt(2 * SAVE_BYTES, 128)?.is_some());
+        drop(first);
+        assert!(attempt(SAVE_BYTES, 64)?.is_some());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

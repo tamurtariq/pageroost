@@ -245,15 +245,23 @@ impl Timer {
                             return Ok(false);
                         }
                     };
-                    if let Err(error) = super::snapshot::save(jail, &gate, &mut self.cache) {
-                        if super::snapshot::saved(&gate)? {
-                            return Err(error);
+                    use super::snapshot::SaveError;
+                    match super::snapshot::save(jail, &gate, &mut self.cache) {
+                        Ok(()) => {}
+                        Err(SaveError::BeforeCapture(error)) => {
+                            eprintln!("Deferring checkpoint before capture: {error:#}");
+                            self.next = Instant::now() + Duration::from_secs(1);
                         }
-                        // Capturing a diff can reset KVM dirty bits even on failure.
-                        // Do not attempt another incremental save on this VM.
-                        self.failed = true;
-                        eprintln!("Disabling snapshots for this lease: {error:#}");
-                        File::create_new(gate.base.join("snapshot.failed"))?;
+                        Err(SaveError::CaptureAttempted(error)) => {
+                            if super::snapshot::saved(&gate)? {
+                                return Err(error);
+                            }
+                            // Capturing a diff can reset KVM dirty bits even on failure.
+                            // Do not attempt another incremental save on this VM.
+                            self.failed = true;
+                            eprintln!("Disabling snapshots for this lease: {error:#}");
+                            File::create_new(gate.base.join("snapshot.failed"))?;
+                        }
                     }
                     return Ok(false);
                 }

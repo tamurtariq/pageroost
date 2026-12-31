@@ -139,6 +139,7 @@ impl Service {
                         Err(_) => "unverified",
                         _ if base.join("stopping").exists() => "stopping",
                         _ if time >= lease.until => "expired",
+                        _ if base.join("restore.failed").exists() => "restore_unrecoverable",
                         _ if base.join("checkpoint.json").exists() => "checkpointed",
                         _ if base.join("agent.paused").exists() => "suspended",
                         _ => "leased",
@@ -243,6 +244,17 @@ impl Service {
         let time = gate.admit(generation)?;
         let root = Path::new(slot.root);
         let mut restored = None;
+        let terminal = gate.base.join("restore.failed").try_exists()?;
+        if terminal {
+            match action {
+                Action::Destroy {} => {
+                    lease::await_removal(gate.stop()?)?;
+                    return Ok(json!({"destroyed":true}));
+                }
+                Action::Stats {} => {}
+                _ => anyhow::bail!("restore_unrecoverable"),
+            }
+        }
         if snapshot::saved(&gate)? {
             match &action {
                 Action::Run {
@@ -283,7 +295,13 @@ impl Service {
                 let suspended = idle::marked(&gate)?;
                 row["suspended"] = json!(suspended);
                 row["checkpointed"] = json!(snapshot::saved(&gate)?);
-                row["snapshot_failed"] = json!(gate.base.join("snapshot.failed").try_exists()?);
+                row["snapshot_failed"] =
+                    json!(terminal || gate.base.join("snapshot.failed").try_exists()?);
+                if terminal {
+                    row["suspended"] = json!(false);
+                    row["state"] = json!("restore_unrecoverable");
+                    return Ok(row);
+                }
                 if suspended {
                     return Ok(row);
                 }

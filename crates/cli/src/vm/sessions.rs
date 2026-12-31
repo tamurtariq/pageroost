@@ -238,6 +238,8 @@ pub(super) fn list(json_output: bool) -> Result<()> {
             "abandoned"
         } else if base.join("stopping").exists() {
             "stopping"
+        } else if base.join("restore.failed").try_exists()? {
+            "restore_unrecoverable"
         } else if base.join("checkpoint.json").try_exists()? {
             "checkpointed"
         } else if suspended {

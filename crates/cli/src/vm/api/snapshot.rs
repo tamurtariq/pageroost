@@ -3,6 +3,7 @@
 //! under the session gate, then releases it while the supervisor does I/O.
 mod hints;
 mod readers;
+mod rollback;
 mod sparse;
 mod wait;
 use super::{
@@ -25,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RAM: u64 = 2048 * 1024 * 1024;
+pub(super) const RAM: u64 = 2048 * 1024 * 1024;
 const COMMIT: &str = "checkpoint.json";
 const REQUEST: &str = "restore.request";
 
@@ -90,6 +91,7 @@ fn stamp(path: &Path) -> Result<Value> {
 // changes on every use. Never deserialize executable trust from a manifest.
 #[derive(Default)]
 pub(super) struct Cache {
+    undo: Option<rollback::Undo>,
     executables: Option<[Value; 2]>,
     root_image: Option<(Value, String)>,
     hints: Option<hints::Hints>,
@@ -172,7 +174,10 @@ fn manifest(g: &Gate, s: Slot, version: u64, cache: &mut Cache) -> Result<Value>
         ),
         2 => (
             sparse::digest(&memory, RAM)?,
-            fast_digest(&work)?,
+            match &cache.undo {
+                Some(undo) => undo.digest(&work)?,
+                None => fast_digest(&work)?,
+            },
             cache.root_digest(&image)?,
         ),
         _ => anyhow::bail!("unknown checkpoint version"),
@@ -180,13 +185,53 @@ fn manifest(g: &Gate, s: Slot, version: u64, cache: &mut Cache) -> Result<Value>
     Ok(json!({"binding":binding(g,s,version)?,"memory":mem,"workspace":workspace,"rootfs":rootfs}))
 }
 
-pub(super) fn save(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
-    let _flight = g.flight()?;
+fn publish(g: &Gate, data: &Value) -> Result<()> {
+    let tmp = g.base.join("checkpoint.new");
+    let mut out = File::create_new(&tmp)?;
+    out.write_all(&serde_json::to_vec(data)?)?;
+    out.sync_all()?;
+    fs::rename(tmp, g.base.join(COMMIT))?;
+    File::open(&g.base)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) enum SaveError {
+    BeforeCapture(anyhow::Error),
+    CaptureAttempted(anyhow::Error),
+}
+
+fn prepare(j: &Jail, g: &Gate, cache: &mut Cache) -> Result<File> {
+    let flight = g.flight()?;
     g.admit(&g.lease.generation)?;
     let root = Path::new(j.slot.root);
     ensure!(transport::paused(root)?, "not paused");
-    recovery::reserve_space()?;
     cache.verify_tools(&g.base)?;
+    cache.undo = Some(rollback::Undo::capture(&g.base, &root.join("work.ext4"))?);
+    Ok(flight)
+}
+
+pub(super) fn save(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<(), SaveError> {
+    let _flight = prepare(j, g, cache).map_err(SaveError::BeforeCapture)?;
+    capture(j, g, cache).map_err(|e| {
+        cache.undo = None;
+        let root = Path::new(j.slot.root);
+        for path in [
+            root.join("save-memory"),
+            root.join("save-state"),
+            g.base.join("checkpoint.new"),
+        ] {
+            if let Err(err) = fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("Partial checkpoint cleanup {}: {err}", path.display());
+            }
+        }
+        SaveError::CaptureAttempted(e)
+    })
+}
+
+fn capture(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
+    let root = Path::new(j.slot.root);
     transport::snapshot(root)?;
     let next = root.join("save-memory");
     let ram = root.join("memory");
@@ -198,12 +243,7 @@ pub(super) fn save(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     fs::rename(root.join("save-state"), root.join("state"))?;
     let data = manifest(g, j.slot, 2, cache)?;
     File::open(root)?.sync_all()?;
-    let tmp = g.base.join("checkpoint.new");
-    let mut out = File::create_new(&tmp)?;
-    out.write_all(&serde_json::to_vec(&data)?)?;
-    out.sync_all()?;
-    fs::rename(tmp, g.base.join(COMMIT))?;
-    j.lease.sync_all()?;
+    publish(g, &data)?;
     j.reap()?;
     recovery::record(j.slot, &j.lease, false, None)?;
     for name in ["memory", "state", "work.ext4", "rootfs.ext4"] {
@@ -303,13 +343,22 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         return Ok(());
     }
     let result = load(j, g, cache);
-    fs::remove_file(g.base.join(REQUEST))?;
     if let Err(err) = result {
+        let launched = j.child.is_some();
         j.reap()?;
+        if launched && let Err(e) = rollback::repair(g, j.slot, cache) {
+            eprintln!("Cannot restore original checkpoint: {e:#}");
+            fs::rename(g.base.join(COMMIT), g.base.join("restore.failed"))?;
+            j.lease.sync_all()?;
+            cache.undo = None;
+        }
         recovery::record(j.slot, &j.lease, false, None)?;
+        fs::remove_file(g.base.join(REQUEST))?;
         eprintln!("Restore failed: {err:#}");
         return Ok(());
     }
+    cache.undo = None;
+    fs::remove_file(g.base.join(REQUEST))?;
     fs::remove_file(g.base.join(COMMIT))?;
     j.lease.sync_all()?;
     fs::remove_file(g.base.join("agent.paused"))?;
@@ -334,6 +383,10 @@ pub(super) fn request(slot: Slot, g: Gate) -> Result<Gate> {
         );
         next.admit(&lease.generation)?;
         if !next.base.join(REQUEST).try_exists()? {
+            ensure!(
+                !next.base.join("restore.failed").try_exists()?,
+                "restore_unrecoverable"
+            );
             ensure!(!saved(&next)?, "restore_failed");
             return Ok(next);
         }
@@ -350,6 +403,10 @@ pub(in crate::vm) fn resume(slot: Slot, lease: File) -> Result<()> {
     );
     let committed: Value = serde_json::from_slice(&fs::read(gate.base.join(COMMIT))?)?;
     let mut timer = Timer::parked(&gate.lease);
+    timer.cache.undo = Some(rollback::Undo::capture(
+        &gate.base,
+        &Path::new(slot.root).join("work.ext4"),
+    )?);
     ensure!(
         committed == manifest(&gate, slot, version(&committed)?, &mut timer.cache)?,
         "snapshot integrity mismatch"

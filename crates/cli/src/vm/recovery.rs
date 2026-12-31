@@ -84,7 +84,7 @@ pub(super) fn record(slot: Slot, dir: &File, launching: bool, pid: Option<u32>) 
     Ok(())
 }
 
-pub(super) fn reserve_space() -> Result<()> {
+pub(super) fn free_space() -> Result<(u64, u64)> {
     let mut v = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the buffer is valid for statvfs and only read on success.
     let v = unsafe {
@@ -93,8 +93,13 @@ pub(super) fn reserve_space() -> Result<()> {
         }
         v.assume_init()
     };
+    Ok((v.f_bavail.saturating_mul(v.f_frsize), v.f_favail))
+}
+
+pub(super) fn reserve_space() -> Result<()> {
+    let (bytes, inodes) = free_space()?;
     ensure!(
-        v.f_bavail.saturating_mul(v.f_frsize) >= 768 * 1024 * 1024 && v.f_favail >= 64,
+        bytes >= 768 * 1024 * 1024 && inodes >= 64,
         "insufficient jail space in /srv (need 768 MiB and 64 free inodes)"
     );
     Ok(())
