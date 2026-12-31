@@ -2,6 +2,8 @@
 
 Reviewed at `13f758508b112caecb53a62cbcd7b33bd3d1d4a4`. The reviewer changed no code. Items 1 and 2 were reproduced twice each on real Firecracker guests under CPU emulation. The rest come from reading the code. Confirm each one on real KVM hardware before fixing it. Full reasoning is in [the review report](m27-macbook-review.md).
 
+**Start from current main.** Line numbers refer to `13f7585`. M28 and M29 landed during the review and do not fix items 1 to 3. M28's independent-arrival test already covers part of item 4, so check what remains before rerunning it. See [changes on main](m27-macbook-review.md#changes-on-main-since-this-review).
+
 ## Before the next preview
 
 ### 1. Make a missed restore check recoverable, or clearly final

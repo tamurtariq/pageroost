@@ -9,6 +9,14 @@
 - **Most important blocker:** a restore that misses one 4 s check can lose the session's workspace for good (finding 1).
 - **Next experiment:** rerun M26 against M27 with independent, randomized arrivals per agent. Compare mean memory, writes per verified job and p99.
 
+## Changes on main since this review
+
+M28 (`d434602`) and M29 (`3778856`) landed while this review was running. I read their code changes against these findings. I did not run or fully review either one.
+
+- **Findings 1 and 2 still apply.** On `3778856` the restore check is at `snapshot.rs:267-292`, the space check at `snapshot.rs:188`, and checkpoints are disabled at `lease.rs:254`. M29 limits how many restores start together, but keeps the 4 s deadline and its failure handling.
+- **Finding 4 is partly addressed.** M28 and M29 report independent arrivals separately, and M28 replaces the M27 timing rule. The finding still describes the published M27 numbers.
+- **Findings 3 and 5 to 9 still apply.** The code behind them is unchanged.
+
 ## Findings in priority order
 
 ### 1. One missed check during a restore permanently loses the session
