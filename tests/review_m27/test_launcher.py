@@ -38,7 +38,7 @@ class Launcher(unittest.TestCase):
 
     def test_new_commit_refuses_previous_and_legacy_cache_before_dispatch(self):
         self.git("commit", "--allow-empty", "-qm", "first")
-        old = f'pageroost 0.1.3-dev ({self.git("rev-parse", "HEAD")})'
+        old = f'pageroost 0.1.3 ({self.git("rev-parse", "HEAD")})'
         self.cache(old)
         self.assertEqual(self.launch("--version").stdout.strip(), old)
         self.git("commit", "--allow-empty", "-qm", "second")
@@ -52,6 +52,6 @@ class Launcher(unittest.TestCase):
                     self.assertIn(head, result.stderr)
                     self.assertIn("./pageroost init", result.stderr)
                     self.assertFalse((self.root / "invoked").exists())
-        new = f"pageroost 0.1.3-dev ({head})"
+        new = f"pageroost 0.1.3 ({head})"
         self.cache(new)
         self.assertEqual(self.launch("--version").stdout.strip(), new)

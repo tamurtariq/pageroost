@@ -17,8 +17,8 @@ include = ["build.rs", "src/**/*.rs", "src/vm/workspace.py", "README.md", "LICEN
 serde_json.workspace = true
 
 [dependencies]
-pr-policy = { package = "pageroost-policy", version = "=0.1.3-dev", path = "../policy" }
-pr-protocol = { package = "pageroost-protocol", version = "=0.1.3-dev", path = "../protocol" }
+pr-policy = { package = "pageroost-policy", version = "=0.1.3", path = "../policy" }
+pr-protocol = { package = "pageroost-protocol", version = "=0.1.3", path = "../protocol" }
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 serde.workspace = true

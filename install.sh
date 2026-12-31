@@ -10,7 +10,7 @@ cd "$(dirname "$(realpath "$0")")"
 }
 sha256sum --check --quiet PACKAGE.sha256
 parent="$HOME/.local/share/pageroost"
-dest="$parent/0.1.3-dev"
+dest="$parent/0.1.3"
 link="$HOME/.local/bin/pageroost"
 old=
 upgrade=false

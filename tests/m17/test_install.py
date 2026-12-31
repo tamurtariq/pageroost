@@ -20,7 +20,7 @@ class Install(unittest.TestCase):
         self.src = Path(tmp.name) / "release"
         (self.src / "libexec").mkdir(parents=True)
         self.link = self.home / ".local/bin/pageroost"
-        self.dest = self.home / ".local/share/pageroost/0.1.3-dev"
+        self.dest = self.home / ".local/share/pageroost/0.1.3"
         shutil.copy(ROOT / "install.sh", self.src)
         for name in ("pageroost", "libexec/pageroost"):
             p = self.src / name
