@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cli=$(realpath -e "${1:?pass the packaged CLI}")
-"$cli" --version | grep -Fx 'pageroost 0.1.2'
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+"$cli" --version | grep -Fx "pageroost $version ($(git rev-parse HEAD))"
 # This compatibility check uses the pinned previous C guest and launcher.
 # New runtime and checkpoint checks run on the matching release package.
 tmp=$(mktemp -d)

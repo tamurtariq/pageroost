@@ -50,6 +50,9 @@ fn image(cache: &Path) -> Result<String> {
 }
 
 pub(super) fn run(cache: &Path, json_output: bool) -> Result<()> {
+    if !json_output {
+        println!("pageroost {}", env!("PAGEROOST_VERSION"));
+    }
     let mut checks = Vec::new();
     let mut ok = true;
     let mut check = |name: &str, result: Result<String>| {
@@ -103,7 +106,10 @@ pub(super) fn run(cache: &Path, json_output: bool) -> Result<()> {
         image(cache).context("run ./pageroost init as a normal user"),
     );
     if json_output {
-        println!("{}", json!({"ok":ok,"checks":checks}));
+        println!(
+            "{}",
+            json!({"ok":ok,"checks":checks,"version":env!("CARGO_PKG_VERSION"),"revision":env!("PAGEROOST_REVISION")})
+        );
     }
     ensure!(ok, "preflight failed");
     Ok(())

@@ -96,3 +96,7 @@ JOBS=4 ./pageroost init
 ```
 
 The source release archive also works with `./pageroost init`. See [session commands](m14.md) for the built-in coding exercise.
+
+### Identifying a development checkout
+
+On the 0.1.3-dev branch, `./pageroost --version` and `./pageroost doctor` show the full build commit. Doctor JSON includes `version` and `revision`. The source launcher compares the cached CLI with Git HEAD or the exported archive's `REVISION` before dispatch. A legacy or mismatched binary stops with a rebuild instruction. Run `./pageroost init --runtime python` for the Python profile, or use the runtime you need. Uncommitted edits do not change HEAD. Rebuild after local edits and restart any previously running API server before testing.

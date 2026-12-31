@@ -121,7 +121,7 @@ fn runtime_cache(mut cache: PathBuf, runtime: Option<&str>) -> Result<PathBuf> {
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("PAGEROOST_VERSION"),
     about = "PageRoost guest supervisor (Linux, trusted images only)"
 )]
 struct Cli {

@@ -149,7 +149,7 @@ def main():
         for tool in ("pageroost", "pr-init", "pr-tool"):
             binary = Path(work) / "target" / TARGET / "release" / tool
             subprocess.run(["install", "-m755", "-s", binary, tools / tool], check=True)
-        if output(tools / "pageroost", "--version") != f"pageroost {version}":
+        if output(tools / "pageroost", "--version") != f"pageroost {version} ({revision})":
             raise ValueError("release version mismatch")
         notices(tree / "third-party", musl)
         linux = guest_kernel(kernel_cache, tree, out)

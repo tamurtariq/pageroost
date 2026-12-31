@@ -10,8 +10,27 @@ runtime=c
 if [[ -f "$checkout/PACKAGE.sha256" ]]; then
     packaged=true
     bin="$checkout/libexec/pageroost"
-    cache="$HOME/.cache/pageroost/v0.1.2"
+    cache="$HOME/.cache/pageroost/v0.1.3-dev"
 fi
+
+check_revision() {
+    if $packaged; then return; fi
+    local expected actual
+    if [[ -e "$checkout/.git" ]]; then
+        expected=$(git -C "$checkout" rev-parse --verify HEAD) || expected=
+    else
+        expected=$(cat "$checkout/REVISION" 2>/dev/null) || expected=
+    fi
+    if [[ ! $expected =~ ^[0-9a-f]{40}$ ]]; then
+        echo 'Cannot identify source revision. Use a Git checkout with Git installed or a versioned source archive.' >&2
+        exit 1
+    fi
+    actual=$("$bin" --version 2>/dev/null) || actual=unidentified
+    if [[ $actual != "pageroost "*" ($expected)" ]]; then
+        printf 'Cached CLI is %s. Checkout is %s. Run ./pageroost init as your normal user to rebuild.\n' "$actual" "$expected" >&2
+        exit 1
+    fi
+}
 
 prerequisites() {
     if [[ $(uname -sm) != 'Linux x86_64' ]]; then
@@ -99,13 +118,15 @@ case ${1:-help} in
                 rustup target add x86_64-unknown-linux-musl
             fi
             PAGEROOST_HOST_TARGET="$CARGO_TARGET_DIR" PAGEROOST_WORKSPACES=1 PAGEROOST_M10_CACHE="$cache" bash scripts/m10-build.sh
+            check_revision
         fi
         if ! $packaged; then echo "Setup complete. Run $0 doctor --runtime $runtime."; fi
         exit 0
         ;;
     help|-h|--help)
+        if [[ -x $bin ]]; then check_revision; fi
         if [[ $# -gt 1 && -x $bin ]]; then exec "$bin" "$@"; fi
-        echo 'PageRoost v0.1.2 developer preview · trusted local coding sessions'
+        echo 'PageRoost · trusted local coding sessions'
         echo '  ./pageroost init             Prepare the guest as a normal user'
         echo '  ./pageroost init --runtime python    Choose c, cpp, python, shell or benchmark'
         echo '  ./pageroost create app --runtime python --workspace ./my-project'
@@ -136,6 +157,7 @@ if [[ ! -x $bin ]]; then
     echo 'Run ./pageroost init as your normal user first.' >&2
     exit 1
 fi
+check_revision
 for arg in "$@"; do
     case "$arg" in --help|-h|--version|-V) exec "$bin" "$@";; esac
 done

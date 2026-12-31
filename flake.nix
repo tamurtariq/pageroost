@@ -12,6 +12,7 @@
       cli = pkgs.rustPlatform.buildRustPackage {
         pname = "pageroost";
         inherit version;
+        PAGEROOST_NIX_REVISION = self.rev or "unknown";
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./LICENSE ];
