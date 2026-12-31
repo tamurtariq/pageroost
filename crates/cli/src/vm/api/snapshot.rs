@@ -6,7 +6,7 @@ mod sparse;
 mod wait;
 use super::{
     idle,
-    lease::{Config, Gate, Timer, now},
+    lease::{Config, Gate, Timer},
 };
 use crate::{
     transport,
@@ -28,7 +28,13 @@ const RAM: u64 = 2048 * 1024 * 1024;
 const COMMIT: &str = "checkpoint.json";
 const REQUEST: &str = "restore.request";
 
-pub(super) fn validate(idle: Option<u64>, snapshot: Option<u64>, ttl: u32) -> Result<()> {
+pub(super) fn validate(
+    idle: Option<u64>,
+    snapshot: Option<u64>,
+    ttl: u32,
+    adaptive: bool,
+) -> Result<()> {
+    ensure!(!adaptive || snapshot.is_some(), "invalid_snapshot_ms");
     if let Some(ms) = snapshot {
         ensure!(
             idle.is_some_and(|d| ms > d) && (1000..u64::from(ttl) * 1000).contains(&ms),
@@ -43,7 +49,7 @@ pub(in crate::vm) fn track() -> Result<bool> {
         return Ok(false);
     };
     let c: Config = serde_json::from_str(raw.to_str().context("invalid lease")?)?;
-    validate(c.idle_ms, c.snapshot_ms, c.ttl_s)?;
+    validate(c.idle_ms, c.snapshot_ms, c.ttl_s, c.adaptive_idle)?;
     Ok(c.snapshot_ms.is_some())
 }
 
@@ -51,10 +57,10 @@ pub(super) fn saved(g: &Gate) -> Result<bool> {
     Ok(g.base.join(COMMIT).try_exists()?)
 }
 
-pub(super) fn due(g: &Gate, delay: u64) -> Result<bool> {
+pub(super) fn last_activity(g: &Gate) -> Result<u64> {
     let mut time = [0; 8];
     File::open(g.base.join("agent.flight"))?.read_exact_at(&mut time, 0)?;
-    Ok(now()?.saturating_sub(u64::from_le_bytes(time)) >= delay)
+    Ok(u64::from_le_bytes(time))
 }
 
 fn file(path: &Path) -> Result<File> {

@@ -3,6 +3,30 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  macos-portable:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test portable components on macOS
+        run: |
+          sw_vers
+          uname -m
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo run --locked -p pr-bench -- summary tests/golden/regular
+          python3 -m unittest discover -s examples/python
+      - name: Verify the host CLI explains its Linux requirement
+        run: |
+          cargo build --locked -p pageroost
+          rc=0
+          message=$(target/debug/pageroost --help 2>&1) || rc=$?
+          test "$rc" -eq 1
+          test "$message" = 'pageroost requires a Linux KVM host'
   check:
     strategy:
       matrix:
@@ -31,7 +55,7 @@ jobs:
           python -m unittest discover -s tests/m18
           python -m unittest discover -s tests/m20
           python -m unittest discover -s tests/m22
-          python -m py_compile examples/agent/client.py examples/agent/idle.py examples/agent/checkpoint.py
+          python -m py_compile examples/agent/client.py examples/agent/idle.py examples/agent/checkpoint.py examples/agent/adaptive.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

@@ -44,7 +44,16 @@ fn headroom(root: &Path, group: &Path, mut available: u64) -> Option<u64> {
     Some(available)
 }
 
-fn available() -> Option<u64> {
+pub(super) fn group() -> Option<std::path::PathBuf> {
+    let groups = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    let path = Path::new(group);
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then(|| path.to_owned())
+}
+
+pub(super) fn available() -> Option<u64> {
     let mem = fs::read_to_string("/proc/meminfo").ok()?;
     let kib = mem
         .lines()
@@ -53,11 +62,9 @@ fn available() -> Option<u64> {
         .next()?
         .parse::<u64>()
         .ok()?;
-    let groups = fs::read_to_string("/proc/self/cgroup").ok()?;
-    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
     headroom(
         Path::new("/sys/fs/cgroup"),
-        Path::new(group),
+        &group()?,
         kib.checked_mul(1024)?,
     )
 }

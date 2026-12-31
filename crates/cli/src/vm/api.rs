@@ -2,6 +2,7 @@
 //! Session identity and request history belong to the supervisor and guest.
 mod idle;
 mod lease;
+mod lifecycle;
 mod server;
 mod snapshot;
 mod writers;
@@ -40,6 +41,8 @@ enum Method {
         ttl_s: u32,
         idle_ms: Option<u64>,
         snapshot_ms: Option<u64>,
+        #[serde(default)]
+        adaptive_idle: bool,
     },
     Session {
         name: String,
@@ -95,8 +98,12 @@ fn execution(id: u64, tool: Tool, timeout_ms: u32) -> Result<Work> {
 }
 
 fn describe(lease: &Lease, time: u64) -> Value {
-    json!({"name":lease.name, "generation":lease.generation, "runtime":lease.config.runtime,
-           "ttl_s":lease.config.ttl_s, "idle_ms":lease.config.idle_ms, "snapshot_ms":lease.config.snapshot_ms, "remaining_ms":lease.until.saturating_sub(time)})
+    let mut row = json!({"name":lease.name, "generation":lease.generation, "runtime":lease.config.runtime,
+           "ttl_s":lease.config.ttl_s, "idle_ms":lease.config.idle_ms, "snapshot_ms":lease.config.snapshot_ms, "remaining_ms":lease.until.saturating_sub(time)});
+    if lease.config.adaptive_idle {
+        row["adaptive_idle"] = json!(true);
+    }
+    row
 }
 
 struct Service {
@@ -147,6 +154,7 @@ impl Service {
                 ttl_s,
                 idle_ms,
                 snapshot_ms,
+                adaptive_idle,
             } => {
                 sessions::validate(&name)?;
                 ensure!(
@@ -157,12 +165,13 @@ impl Service {
                 if let Some(delay) = idle_ms {
                     idle::validate(delay, ttl_s)?;
                 }
-                snapshot::validate(idle_ms, snapshot_ms, ttl_s)?;
+                snapshot::validate(idle_ms, snapshot_ms, ttl_s, adaptive_idle)?;
                 let path = source(&self.root, &workspace)?;
                 let config = Config {
                     uid: self.uid,
                     idle_ms,
                     snapshot_ms,
+                    adaptive_idle,
                     runtime: runtime.clone(),
                     ttl_s,
                     source_hash: format!(

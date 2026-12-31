@@ -30,6 +30,9 @@ pub(super) struct Config {
     pub idle_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_ms: Option<u64>,
+    // Omit false to preserve the serialized binding in existing checkpoints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive_idle: bool,
     pub runtime: String,
     pub ttl_s: u32,
     pub source_hash: String,
@@ -130,6 +133,7 @@ pub(in crate::vm) struct Timer {
     idle: Option<u64>,
     trimmed: bool,
     failed: bool,
+    lifecycle: super::lifecycle::Adaptive,
     pub(super) cache: super::snapshot::Cache,
 }
 
@@ -164,6 +168,7 @@ pub(in crate::vm) fn install(slot: Slot, name: &str, boot: &str) -> Result<Optio
         idle,
         trimmed: false,
         failed: false,
+        lifecycle: Default::default(),
         cache: Default::default(),
     }))
 }
@@ -176,6 +181,7 @@ impl Timer {
             idle: lease.config.idle_ms,
             trimmed: true,
             failed: false,
+            lifecycle: Default::default(),
             cache: Default::default(),
         }
     }
@@ -216,8 +222,18 @@ impl Timer {
                 if !self.failed
                     && let Some(ms) = gate.lease.config.snapshot_ms
                     && super::idle::marked(&gate)?
-                    && super::snapshot::due(&gate, ms)?
                 {
+                    let completed = super::snapshot::last_activity(&gate)?;
+                    let elapsed = now()?.saturating_sub(completed);
+                    let defer = if gate.lease.config.adaptive_idle {
+                        self.lifecycle.defer(completed, elapsed, ms)
+                    } else {
+                        elapsed < ms
+                    };
+                    if defer {
+                        self.next = Instant::now() + Duration::from_millis(250);
+                        return Ok(false);
+                    }
                     // On contention return to the supervisor loop. The next tick
                     // rechecks activity, lease and pause state under a fresh gate.
                     let _writer = match super::writers::acquire() {

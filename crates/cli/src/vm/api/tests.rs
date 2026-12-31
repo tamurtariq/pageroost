@@ -78,6 +78,7 @@ fn renew_is_atomic_and_cannot_resurrect_an_expired_lease() {
             uid: 1,
             idle_ms: None,
             snapshot_ms: None,
+            adaptive_idle: false,
             runtime: "python".into(),
             ttl_s: 5,
             source_hash: "test".into(),
@@ -103,6 +104,20 @@ fn renew_is_atomic_and_cannot_resurrect_an_expired_lease() {
 }
 
 #[test]
+fn adaptive_idle_is_opt_in_and_bound_to_its_lease() {
+    let mut raw = json!({"uid":1000,"runtime":"python","source_hash":"h",
+        "ttl_s":60,"idle_ms":500,"snapshot_ms":1500});
+    let fixed: Config = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&fixed).unwrap(), raw);
+    raw["adaptive_idle"] = json!(true);
+    let adaptive: Config = serde_json::from_value(raw.clone()).unwrap();
+    assert_ne!(fixed, adaptive);
+    assert_eq!(serde_json::to_value(adaptive).unwrap(), raw);
+    raw["adaptive_idle"] = json!("yes");
+    assert!(serde_json::from_value::<Config>(raw).is_err());
+}
+
+#[test]
 fn suspension_must_leave_time_before_expiration() {
     for (ms, ttl, valid) in [
         (0, 5, false),
@@ -120,6 +135,15 @@ fn suspension_must_leave_time_before_expiration() {
     .unwrap();
     assert_eq!(legacy.idle_ms, None);
     assert_eq!(legacy.snapshot_ms, None);
+    assert!(!legacy.adaptive_idle);
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("adaptive_idle")
+            .is_none()
+    );
+    assert!(snapshot::validate(Some(250), None, 10, true).is_err());
+    assert!(snapshot::validate(Some(250), Some(1000), 10, true).is_ok());
     for (idle, delay, valid) in [
         (None, None, true),
         (Some(250), None, true),
@@ -131,7 +155,7 @@ fn suspension_must_leave_time_before_expiration() {
         (Some(250), Some(2000), false),
         (Some(250), Some(u64::MAX), false),
     ] {
-        assert_eq!(snapshot::validate(idle, delay, 2).is_ok(), valid);
+        assert_eq!(snapshot::validate(idle, delay, 2, false).is_ok(), valid);
     }
 }
 
@@ -168,6 +192,7 @@ fn a_lost_resume_reply_is_reconciled_before_removing_intent() {
             source_hash: "hash".into(),
             idle_ms: Some(250),
             snapshot_ms: None,
+            adaptive_idle: false,
         },
         generation: "boot".into(),
         name: "agent".into(),

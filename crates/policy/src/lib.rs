@@ -1,4 +1,5 @@
 //! All timestamps are monotonic milliseconds in the same boot.
+pub mod lifecycle;
 pub const TICK: u64 = 250;
 pub const PROBE: u64 = 1000;
 pub const WAKE: u64 = 2000;
