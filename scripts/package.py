@@ -91,7 +91,8 @@ def guest_kernel(cache, tree, out):
     return published
 
 
-KVM_CASES = ("revision", "restore", "terminal", "manifest", "low", "before", "full")
+KVM_CASES = ("revision", "restore", "terminal", "manifest", "low", "before", "full",
+             "restart", "committed", "dirsync", "burst")
 
 
 def prepare_kvm(tree, cache, kernel_cache):

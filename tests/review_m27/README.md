@@ -12,7 +12,7 @@ The unchanged M30 executable reported `pageroost 0.1.2` even when supplied to th
 
 ## Post-fix KVM results
 
-On 2026-12-31 the staged x86-64 musl CLI and Python guest from [144ed69](https://github.com/tamurtariq/pageroost/commit/144ed69bdae3b58f797b85778997cf43d6edc061) passed all seven checks below on WSL2 Ubuntu, kernel `6.18.33.2-microsoft-standard-WSL2`, KVM API 12 and Firecracker 1.19.0. We ran the unprivileged staging and privileged KVM steps separately. No sessions remained. Doctor and the embedded revision also matched for C, C++, shell and benchmark guests.
+On 2026-12-31 the staged x86-64 musl CLI and Python guest from [144ed69](https://github.com/tamurtariq/pageroost/commit/144ed69bdae3b58f797b85778997cf43d6edc061) passed the original seven checks on WSL2 Ubuntu, kernel `6.18.33.2-microsoft-standard-WSL2`, KVM API 12 and Firecracker 1.19.0. We ran the unprivileged staging and privileged KVM steps separately. No sessions remained. Doctor and the embedded revision also matched for C, C++, shell and benchmark guests.
 
 * On the approved baseline (`bd388c3`), filling the private ext4 volume during the four-second check made a verified rollback terminal. After the fix, both manifest and ownership writes hit ENOSPC. Stats reported `manifest_publication`. Freeing space and retrying preserved the original build, returned `PASS 1` and allowed another checkpoint. Corrupting device state still caused `restore_unrecoverable`.
 * The small guest reported a 336 MiB admission estimate. Both stats interfaces showed `insufficient_space` on the constrained volume. Growing the volume to 896 MiB let the suspended guest checkpoint without another job. A missing API socket deferred preparation. A mid-capture ENOSPC cleaned up partial files and the guest still ran its test.
@@ -34,7 +34,7 @@ cache="$HOME/.cache/pageroost/m20"
 sudo bash tests/review_m27/kvm.sh "$cache/target/release/pageroost" "$cache"
 ```
 
-The script creates its own counter project disk with the unprivileged importer. Each fault case runs the real supervisor and API with a private `/run` and `/srv`. It bypasses systemd service creation so the supervisor shares the test mount namespace. Capture pressure cases resize only a private tmpfs. Restore cases use ext4. The manifest test fills a disposable 3 GiB loop-mounted ext4 volume after checking its backing file and size. Ensure at least 4 GiB free under `/var/tmp` and a spare loop device. See the [storage guide](../../docs/m23.md).
+Install `strace` for the post-commit tests. Use one active PageRoost distribution per WSL utility VM because systemd cgroups can be shared across distributions. The script creates its own counter project disk with the unprivileged importer. Each fault case runs the real supervisor and API with a private `/run` and `/srv`. It bypasses systemd service creation so the supervisor shares the test mount namespace. Capture pressure cases resize only a private tmpfs. Restore cases use ext4. The manifest test fills a disposable 3 GiB loop-mounted ext4 volume after checking its backing file and size. Ensure at least 4 GiB free under `/var/tmp` and a spare loop device. See the [storage guide](../../docs/m23.md).
 
 | Case | Required result |
 | --- | --- |
@@ -42,7 +42,11 @@ The script creates its own counter project disk with the unprivileged importer. 
 | `restore` | Miss the check after a disk write, retry with the same boot ID, replay the original build and test, checkpoint again and verify job history. |
 | `terminal` | Also damage the device state after the write. Refuse retry, surface the final state through list and stats, allow destroy. |
 | `manifest` | Exhaust the private volume during the four-second wake check. Require a retryable publication error, intact history and a subsequent checkpoint after freeing space. |
-| `low` | Defer on a 384 MiB volume, report the reason via CLI and API, then park without another job after growing to 896 MiB. |
+| `restart` | Kill the supervisor during deferred publication, reject tampered state, then reattach and verify history. |
+| `committed` | Fill ext4 immediately after the manifest barrier, verify the owner transition and resume. |
+| `dirsync` | Inject EIO at the manifest directory barrier and verify the second sync and job replay. |
+| `burst` | Touch and free 1,344 MiB, wait for free-page reporting, defer on a 1,152 MiB volume and retry after growth. |
+| `low` | Defer on a 384 MiB volume, report the reason via CLI and API, then park without another job after growing to 3 GiB. |
 | `before` | Hide the API socket before capture, restore it, then checkpoint and test successfully. |
 | `full` | Observe ENOSPC during capture, remove partials, keep the guest usable and leave incremental saves disabled. |
 

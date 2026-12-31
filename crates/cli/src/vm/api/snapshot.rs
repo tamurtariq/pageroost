@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::Write,
-    os::unix::fs::{FileExt, MetadataExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::Path,
     sync::atomic::Ordering,
     thread,
@@ -217,6 +217,7 @@ fn prepare(j: &Jail, g: &Gate, cache: &mut Cache) -> Result<File> {
     ensure!(transport::paused(root)?, "not paused");
     cache.verify_tools(&g.base)?;
     cache.undo = Some(rollback::Undo::capture(&g.base, &root.join("work.ext4"))?);
+    recovery::prepare_park(j.slot, &j.lease)?;
     Ok(flight)
 }
 
@@ -253,9 +254,16 @@ fn capture(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     fs::rename(root.join("save-state"), root.join("state"))?;
     let data = manifest(g, j.slot, 2, cache)?;
     File::open(root)?.sync_all()?;
-    publish(g, &data)?;
+    if let Err(error) = publish(g, &data) {
+        // A successful rename followed by a failed directory sync is
+        // visible but not yet durable. Reaping is safe only after rename.
+        if !saved(g)? {
+            return Err(error);
+        }
+        eprintln!("Retrying checkpoint directory sync with parked ownership: {error:#}");
+    }
     j.reap()?;
-    recovery::record(j.slot, &j.lease, false, None)?;
+    recovery::commit_park(j.slot, &j.lease)?;
     for name in ["memory", "state", "work.ext4", "rootfs.ext4"] {
         if let Err(e) = idle::shed_cache(&root.join(name)) {
             eprintln!("cache advice: {e:#}");
@@ -289,6 +297,17 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
             fs::remove_file(path)?;
         }
     }
+    // Reserve a block before the guest can write. A proof is only valid
+    // for the exact fully verified manifest, including the new disk stamp.
+    recovery::prepare_park(s, &j.lease)?;
+    let proof = File::options()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(g.base.join("rollback.proof"))?;
+    proof.write_all_at(&[0; 32], 0)?;
+    proof.sync_data()?;
     let queued = Instant::now();
     let permit = readers::acquire();
     let wait = queued.elapsed();
@@ -381,6 +400,16 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         if launched {
             match rollback::repair(g, j.slot, cache) {
                 Ok(data) => {
+                    if let Some(ref verified) = data {
+                        let proof = File::options()
+                            .write(true)
+                            .open(g.base.join("rollback.proof"))?;
+                        proof.write_all_at(
+                            blake3::hash(&serde_json::to_vec(verified)?).as_bytes(),
+                            0,
+                        )?;
+                        proof.sync_data()?;
+                    }
                     cache.pending = data;
                     publish_pending(g, cache);
                 }
@@ -389,11 +418,9 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
                     invalidate(j, g, cache)?;
                 }
             }
-        }
-        // Do not discard a verified rollback if the same disk shortage
-        // prevents clearing the old VMM record. The child is already reaped.
-        if let Err(e) = recovery::record(j.slot, &j.lease, false, None) {
-            eprintln!("Cannot update parked ownership: {e:#}");
+            recovery::commit_park(j.slot, &j.lease)?;
+        } else if let Err(e) = recovery::record(j.slot, &j.lease, false, None) {
+            eprintln!("Cannot refresh parked owner: {e:#}");
         }
         fs::remove_file(g.base.join(REQUEST))?;
         eprintln!("Restore failed: {err:#}");
@@ -472,11 +499,20 @@ pub(in crate::vm) fn resume(slot: Slot, lease: File) -> Result<()> {
         &gate.base,
         &Path::new(slot.root).join("work.ext4"),
     )?);
-    ensure!(
-        committed == manifest(&gate, slot, version(&committed)?, &mut timer.cache)?,
-        "snapshot integrity mismatch"
-    );
+    let actual = manifest(&gate, slot, version(&committed)?, &mut timer.cache)?;
     timer.cache.verify_tools(&gate.base)?;
+    if actual != committed {
+        let proof =
+            fs::read(gate.base.join("rollback.proof")).context("snapshot integrity mismatch")?;
+        let mut expected = committed;
+        expected["binding"]["work"] = actual["binding"]["work"].clone();
+        ensure!(
+            expected == actual && proof == blake3::hash(&serde_json::to_vec(&actual)?).as_bytes(),
+            "snapshot integrity mismatch"
+        );
+        publish(&gate, &actual)?;
+        gate.defer("");
+    }
     gate.admit(&boot)?;
     recovery::record(slot, &lease, false, None)?;
     if gate.base.join(REQUEST).try_exists()? {

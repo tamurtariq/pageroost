@@ -62,7 +62,7 @@ class Package(unittest.TestCase):
         (image / "source-revision").write_text(revision + "\n")
         (image / "rootfs.ext4").write_bytes(b"guest")
         (self.tools / "pageroost").write_bytes(b"host")
-        cases = "revision restore terminal manifest low before full".split()
+        cases = "revision restore terminal manifest low before full restart committed dirsync burst".split()
         results = "".join(f"PASS {case}\n" for case in cases)
         with patch.object(subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "revision"):

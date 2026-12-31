@@ -261,7 +261,7 @@ impl Timer {
                     }
                     // On contention return to the supervisor loop. The next tick
                     // rechecks activity, lease and pause state under a fresh gate.
-                    let _writer = match super::writers::acquire(jail) {
+                    let _writer = match super::writers::acquire() {
                         Ok(Some(permit)) => permit,
                         Ok(None) => {
                             gate.defer("writer_busy");

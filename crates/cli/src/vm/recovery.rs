@@ -57,6 +57,38 @@ fn parse_start(stat: &str) -> Result<u64> {
 }
 
 pub(super) fn record(slot: Slot, dir: &File, launching: bool, pid: Option<u32>) -> Result<()> {
+    stage(slot, dir, launching, pid, "owner.new")?;
+    commit_owner(slot, dir, "owner.new")
+}
+
+// Allocate and sync the parked record while the old owner is still valid.
+// Only publish after the VMM is reaped, even if capture filled the volume.
+pub(super) fn prepare_park(slot: Slot, dir: &File) -> Result<()> {
+    let path = Path::new(slot.base).join("owner.park");
+    if path.try_exists()? {
+        fs::remove_file(path)?;
+    }
+    stage(slot, dir, false, None, "owner.park")
+}
+
+pub(super) fn commit_park(slot: Slot, dir: &File) -> Result<()> {
+    commit_owner(slot, dir, "owner.park")
+}
+
+fn commit_owner(slot: Slot, dir: &File, name: &str) -> Result<()> {
+    let base = Path::new(slot.base);
+    let tmp = base.join(name);
+    if let Err(e) = fs::rename(&tmp, base.join("owner.json")) {
+        if name == "owner.new" {
+            fs::remove_file(tmp)?;
+        }
+        return Err(e.into());
+    }
+    dir.sync_all().or_else(|_| dir.sync_all())?;
+    Ok(())
+}
+
+fn stage(slot: Slot, dir: &File, launching: bool, pid: Option<u32>, name: &str) -> Result<()> {
     let meta = dir.metadata()?;
     let owner = Owner {
         version: 1,
@@ -72,21 +104,16 @@ pub(super) fn record(slot: Slot, dir: &File, launching: bool, pid: Option<u32>) 
         },
     };
     let base = Path::new(slot.base);
-    let tmp = base.join("owner.new");
+    let tmp = base.join(name);
     let mut file = File::create_new(&tmp)?;
     let data = serde_json::to_vec(&Record {
         checksum: checksum(&owner)?,
         owner,
     })?;
-    if let Err(e) = file
-        .write_all(&data)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::rename(&tmp, base.join("owner.json")))
-    {
+    if let Err(e) = file.write_all(&data).and_then(|_| file.sync_all()) {
         fs::remove_file(tmp)?;
         return Err(e.into());
     }
-    dir.sync_all()?;
     Ok(())
 }
 

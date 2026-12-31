@@ -44,7 +44,20 @@ def client(case):
         assert input() == "ok"
 
     original = job(1, "build")
-    if case in ("restore", "terminal", "manifest"):
+    if case in ("committed", "dirsync"):
+        event("postcommit")
+        assert stats()["checkpointed"] and not stats()["snapshot_failed"]
+        assert job(1, "build") == original
+        assert job(2, "test")["stdout"].strip() == "PASS 1"
+    elif case == "burst":
+        assert original["stdout"].strip() == "FREED 1409286144"
+        event("burst")
+        wait(lambda: stats()["checkpoint_deferred"], 25)
+        assert stats()["checkpoint_deferred_reason"] == "insufficient_space"
+        event("free")
+        wait(lambda: stats()["checkpointed"], 20)
+        assert job(2, "test")["stdout"].strip() == "PASS 1"
+    elif case in ("restore", "terminal", "manifest", "restart"):
         wait(lambda: stats()["checkpointed"])
         event("disconnect")
         start = time.monotonic()
@@ -55,7 +68,7 @@ def client(case):
         else:
             raise AssertionError("fault missed")
         assert time.monotonic() - start >= 4
-        if case == "manifest":
+        if case in ("manifest", "restart"):
             assert stats()["checkpoint_deferred_reason"] == "manifest_publication"
         event("reconnect")
         if case != "terminal":
@@ -131,6 +144,10 @@ def host(cli, cache, disk, case):
         assert "review-tmp /srv tmpfs " in Path("/proc/mounts").read_text()
     cfg = dict(uid=1000, runtime="python", ttl_s=90, source_hash="fixture",
                idle_ms=1500, snapshot_ms=2200)
+    if case == "burst":
+        cfg.update(idle_ms=12000, snapshot_ms=14000)
+    if case in ("committed", "dirsync"):
+        cfg.update(snapshot_ms=3500)
     addr = "/srv/ready"
     env = dict(PATH="/usr/bin:/usr/sbin", NOTIFY_SOCKET=addr, PAGEROOST_MANAGED_SLOT="m1",
                PAGEROOST_WORK_DISK=disk, PAGEROOST_API_LEASE=json.dumps(cfg))
@@ -145,7 +162,7 @@ def host(cli, cache, disk, case):
                 continue
             if b"vsock.sock\0" in os.read(watch, 65536):
                 vsock.unlink(missing_ok=True)
-                if case == "manifest":
+                if case in ("manifest", "restart"):
                     time.sleep(.5)
                     fill_private_volume()
                 if case == "terminal":
@@ -182,11 +199,49 @@ def host(cli, cache, disk, case):
                         thread.join()
                         os.close(watch)
                         assert work.stat().st_mtime_ns != stamp, "missed guest disk write"
-                        if case == "manifest":
+                        if case in ("manifest", "restart"):
                             Path("/srv/ballast").unlink()
                             assert not (base / "restore.failed").exists()
                             assert not (base / "checkpoint.new").exists()
                             assert not (base / "owner.new").exists()
+                            if case == "restart":
+                                vm.kill()
+                                vm.wait(5)
+                                # Prove a damaged backing file cannot use the pending proof.
+                                state = root / "state"
+                                length = state.stat().st_size
+                                with state.open("ab") as f:
+                                    f.write(b"fault")
+                                bad = sp.run([cli, "recover", "fault-test", "--resume"],
+                                             capture_output=True, timeout=8)
+                                assert bad.returncode and b"integrity mismatch" in bad.stderr
+                                os.truncate(state, length)
+                                vm = sp.Popen([cli, "recover", "fault-test", "--resume"],
+                                              stdout=log, stderr=sp.STDOUT)
+                                wait(lambda: json.loads((base / "owner.json").read_text())
+                                     ["owner"]["supervisor"] == vm.pid)
+                    elif action == "postcommit":
+                        wait(lambda: (base / "agent.paused").exists())
+                        # Target the directory barrier immediately after manifest rename.
+                        fault = "delay_exit=2000ms" if case == "committed" else "error=EIO"
+                        trace = Path("/run/barrier.trace")
+                        tracer = sp.Popen(["strace", "-qq", "-p", str(vm.pid), "-o", trace,
+                                           "-e", "trace=rename,fsync",
+                                           "-e", f"inject=fsync:{fault}:when=8"])
+                        wait(lambda: (base / "checkpoint.json").exists())
+                        if case == "committed":
+                            fill_private_volume()
+                        wait(lambda: json.loads((base / "owner.json").read_text())
+                             ["owner"]["vmm"] is None)
+                        tracer.terminate()
+                        tracer.wait(5)
+                        lines = trace.read_text().splitlines()
+                        pos = next(i for i, line in enumerate(lines) if "checkpoint.json" in line)
+                        assert ("DELAYED" if case == "committed" else "INJECTED") in lines[pos+1]
+                        if case == "committed":
+                            Path("/srv/ballast").unlink()
+                    elif action == "burst":
+                        resize("1152M")
                     elif action == "low":
                         resize("384M")
                     elif action == "before":
@@ -208,9 +263,6 @@ def host(cli, cache, disk, case):
                             assert row["checkpoint_deferred_reason"] == "insufficient_space"
                         if case == "before":
                             (root / "hidden.sock").rename(root / "api.sock")
-                        elif case == "low":
-                            # Enough for this sparse save, less than the old 2,128 MiB floor.
-                            resize("896M")
                         else:
                             resize("3G")
                     else:
@@ -230,7 +282,7 @@ def host(cli, cache, disk, case):
             print("\n".join(output.splitlines()[1:][:9]), flush=True)
             if case == "low":
                 assert "insufficient checkpoint space" in output
-            if case == "manifest":
+            if case in ("manifest", "restart"):
                 assert "Deferring rollback manifest publication: No space left" in output
             if case == "before":
                 assert "Deferring checkpoint before capture" in output
