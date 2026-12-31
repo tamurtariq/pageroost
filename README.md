@@ -91,7 +91,7 @@ The [distribution guide](docs/m19.md) covers `nix build`, `nix develop` and the 
 
 In the [v0.1.2 four-session WSL2 study](docs/m23.md#wsl2-ac-benchmark-december-31-2026), median idle memory for the fleet fell from 539.9 MiB with suspension to 75.1 MiB with checkpoints. P99 resume rose from 9.4 to 674.4 ms. All 928 restores passed. These numbers describe one host and workload.
 
-See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. The published preview uses M23. In a source checkout, [M27 adaptive timing](docs/m27.md) lets an orchestrator defer checkpoints when another tool call is likely.
+See [benchmark results and reproduction guides](docs/benchmarks.md) for the full history. The published preview uses M23. In a source checkout, [M28 adaptive timing](docs/m28.md) can briefly defer a checkpoint when another tool call is likely and enough memory is available.
 
 ## Reviewing from a MacBook
 

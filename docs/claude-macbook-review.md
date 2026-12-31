@@ -1,6 +1,6 @@
 # PageRoost M27 · Claude review brief and return report
 
-**For the reviewer on the MacBook.** Please review the [PageRoost repository](https://github.com/tamurtariq/pageroost) at a recorded commit on main. Start with an independent review of the changes since M26 (`2c38414`). Follow the [MacBook end-to-end plan](macos-e2e.md). Return this report with results, concise evidence, prioritized findings and a recommendation for the next developer preview. Keep the checkout unchanged. Do not push, publish or send credentials or private data.
+**For the reviewer on the MacBook.** Please review the [PageRoost repository](https://github.com/tamurtariq/pageroost) at the M27 results commit `c2ab93ccb6d4b53cb8092e0f33b6aca449c33b69`. In a fresh clone, run `git checkout --detach c2ab93ccb6d4b53cb8092e0f33b6aca449c33b69` before recording the SHA. Current main includes [M28 timing changes](m28.md). Start with an independent review of the changes since M26 (`2c38414`). Follow the [MacBook end-to-end plan](macos-e2e.md). Return this report with results, concise evidence, prioritized findings and a recommendation for the next developer preview. Keep the checkout unchanged. Do not push, publish or send credentials or private data.
 
 ## Context
 

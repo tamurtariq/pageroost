@@ -1,6 +1,6 @@
 # Review PageRoost from a MacBook
 
-Use this plan for the **M27 source checkout**. The v0.1.2 installer predates adaptive timing. A Mac can test the portable policy, protocol and benchmark tooling. Run real guest boots and restores on an authorized x86-64 Ubuntu KVM machine, controlled from the Mac via SSH.
+Use this plan for **M27 or M28 source**. For the historical M27 review, pin the [review commit](claude-macbook-review.md) immediately after cloning. For M28 use a matching revision of main on both machines. The v0.1.2 installer predates adaptive timing. A Mac can test the portable policy, protocol and benchmark tooling. Run real guest boots and restores on an authorized x86-64 Ubuntu KVM machine, controlled from the Mac via SSH.
 
 | Environment | What a pass establishes |
 | --- | --- |
@@ -64,7 +64,7 @@ systemd-run --help | grep -- --expand-environment
 df -Th /srv
 ```
 
-Use Ubuntu 24.04 or 26.04, local ext4 under /srv, Rustup, the [source build prerequisites](install.md#build-from-source-instead) and sufficient disk for the kernel, cache and private disks. Follow the source prerequisites only. The install guide's example clone pins v0.1.2, which will not exercise M27. In a fresh remote checkout substitute the Mac SHA below.
+Use Ubuntu 24.04 or 26.04, local ext4 under /srv, Rustup, the [source build prerequisites](install.md#build-from-source-instead) and sufficient disk for the kernel, cache and private disks. Follow the source prerequisites only. The install guide's example clone pins v0.1.2, which predates adaptive timing. In a fresh remote checkout substitute the Mac SHA below.
 
 ```bash
 git clone https://github.com/tamurtariq/pageroost.git pageroost-review
@@ -127,4 +127,4 @@ A checkpoint at the adaptive example's intermediate observation is permitted und
 
 ## 4. Assess results
 
-Use the [Claude checklist and return template](claude-macbook-review.md). Label each command with the machine where it actually ran. A blocked Linux track is a partial review. Report wall-clock example timings as smoke checks. They do not reproduce the [WSL2 benchmark](m27.md), which requires the independent lab harness, matched controls and repeated workloads.
+Use the [Claude checklist and return template](claude-macbook-review.md). Label each command with the machine and revision where it actually ran. A blocked Linux track is a partial review. Report wall-clock example timings as smoke checks. Reproducing the [M27](m27.md) or [M28](m28.md) WSL2 benchmarks requires the independent lab harness, matched controls and repeated workloads.

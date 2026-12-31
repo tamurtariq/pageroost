@@ -33,7 +33,7 @@ fn sample() -> Pressure {
     let group = writers::group().map(|p| Path::new("/sys/fs/cgroup").join(p));
     let high = |key, threshold| busy(host, group.as_deref(), key, threshold);
     Pressure {
-        memory: writers::available().is_none_or(|b| b < 384 * 1024 * 1024) || high("memory", 1.0),
+        memory: high("memory", 1.0),
         io: high("io", 5.0),
         cpu: high("cpu", 20.0),
     }
@@ -46,12 +46,26 @@ pub(super) struct Adaptive {
 }
 
 impl Adaptive {
-    pub fn defer(&mut self, completed: u64, elapsed: u64, delay: u64) -> bool {
+    pub fn observe_pause(&mut self, completed: u64, delay: u64) {
         self.history.observe(completed, delay);
+    }
+
+    pub fn defer(&mut self, completed: u64, elapsed: u64, delay: u64) -> bool {
+        self.observe_pause(completed, delay);
         if elapsed < delay {
             return true;
         }
-        let decision = self.history.decide(elapsed, delay, sample());
+        // If a writer was unavailable, restored headroom must not put this
+        // same pause back into deferral. Admission still rechecks its limits.
+        if self
+            .logged
+            .is_some_and(|(time, decision)| time == completed && !decision.defer())
+        {
+            return false;
+        }
+        let decision =
+            self.history
+                .decide_with_headroom(elapsed, delay, sample(), writers::available());
         if self.logged != Some((completed, decision)) {
             eprintln!("Adaptive checkpoint {decision:?} after {elapsed} ms idle");
             self.logged = Some((completed, decision));
@@ -63,6 +77,20 @@ impl Adaptive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_pause_counts_even_if_it_ends_before_the_next_poll() {
+        let mut a = Adaptive::default();
+        a.observe_pause(100, 4000);
+        assert!(a.defer(1500, 500, 4000));
+        assert_eq!(
+            a.history.decide(4000, 4000, Pressure::default()),
+            Decision::RecentActivity
+        );
+        a.logged = Some((1500, Decision::LowMemory));
+        assert!(!a.defer(1500, 4100, 4000));
+        assert!(a.defer(2000, 500, 4000));
+    }
 
     #[test]
     fn psi_uses_some_and_rejects_invalid_values() {

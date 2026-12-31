@@ -260,7 +260,18 @@ impl Timer {
                 match super::idle::tick(&gate, slot, delay) {
                     Ok(wait) => {
                         self.next = Instant::now() + Duration::from_millis(wait.clamp(50, 250));
-                        if !self.trimmed && super::idle::marked(&gate)? {
+                        let adaptive = gate.lease.config.adaptive_idle && !self.failed;
+                        let paused = (!self.trimmed || adaptive) && super::idle::marked(&gate)?;
+                        // Record an automatic pause before releasing the gate.
+                        // The next request may wake it before our next tick.
+                        if paused
+                            && adaptive
+                            && let Some(ms) = gate.lease.config.snapshot_ms
+                        {
+                            self.lifecycle
+                                .observe_pause(super::snapshot::last_activity(&gate)?, ms);
+                        }
+                        if !self.trimmed && paused {
                             // Never make the first returning tool wait behind
                             // filesystem writeback, even on a congested host.
                             drop(gate);
