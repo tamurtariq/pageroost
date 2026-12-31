@@ -63,6 +63,8 @@ Stop the API with Ctrl+C. Adapt the [standard-library Python client](examples/ag
 
 ## Security and trust boundaries
 
+For suspected vulnerabilities, follow the [security policy](SECURITY.md) and [report privately](https://github.com/tamurtariq/pageroost/security/advisories/new).
+
 | Boundary | What v0.1.2 supports | What you need to do |
 | --- | --- | --- |
 | Code and users | One trusted local account. Firecracker runs through its jailer. No hostile-code or multi-tenant isolation guarantee. | Review source, generated changes and build recipes before running them. |
@@ -94,3 +96,7 @@ See [benchmark results and reproduction guides](docs/benchmarks.md) for the full
 ## Reviewing from a MacBook
 
 Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remote guest tests on x86-64 Linux with KVM. The [Claude review brief and report template](docs/claude-macbook-review.md) lists the evidence to return.
+
+## Contributing
+
+Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.
