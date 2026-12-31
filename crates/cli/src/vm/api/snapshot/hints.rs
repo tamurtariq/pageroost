@@ -15,6 +15,65 @@ const PAGE: usize = 4096;
 const MAX_PAGES: usize = 4096;
 const MAX_RANGES: usize = 256;
 
+// The first Python process needs guest page-cache and interpreter pages
+// beyond the vsock working set learned at the first verified wake.
+const MIB: u64 = 1024 * 1024;
+const PYTHON_LIMIT: u64 = 96 * MIB;
+
+fn startup_ranges(file: &File, headroom: Option<u64>) -> Option<Vec<Range<u64>>> {
+    if headroom? < 1024 * MIB || file.metadata().ok()?.blocks() > PYTHON_LIMIT / 512 {
+        return None;
+    }
+    let ranges = super::sparse::bounded_extents(file, RAM, MAX_RANGES).ok()?;
+    let bytes = ranges.iter().map(|r| r.end - r.start).sum::<u64>();
+    (bytes > 0 && bytes <= PYTHON_LIMIT).then_some(ranges)
+}
+
+pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
+    if python {
+        let start = std::time::Instant::now();
+        let bytes = python_startup(path).unwrap_or_default();
+        eprintln!(
+            "Python startup advised_bytes={bytes} submit_us={}",
+            start.elapsed().as_micros()
+        );
+        if bytes > 0 {
+            return;
+        }
+    }
+    if let Some(hints) = learned {
+        hints.prefetch(path);
+    }
+}
+
+fn python_startup(path: &Path) -> Option<u64> {
+    let f = File::open(path).ok()?;
+    let ranges = startup_ranges(&f, super::super::writers::available())?;
+    let mut advised = 0;
+    for r in ranges {
+        let mut offset = r.start;
+        while offset < r.end {
+            let bytes = (r.end - offset).min(2 * MIB);
+            // SAFETY: this live descriptor refers to the verified private
+            // RAM file. Advice never modifies data or determines correctness.
+            let rc = unsafe {
+                libc::posix_fadvise(
+                    f.as_raw_fd(),
+                    offset as i64,
+                    bytes as i64,
+                    libc::POSIX_FADV_WILLNEED,
+                )
+            };
+            if rc != 0 {
+                return Some(advised);
+            }
+            advised += bytes;
+            offset += bytes;
+        }
+    }
+    Some(advised)
+}
+
 #[derive(Default)]
 pub(super) struct Hints(Vec<Range<usize>>);
 
@@ -45,7 +104,7 @@ impl Hints {
             .unwrap_or_default()
     }
 
-    pub(super) fn prefetch(&self, path: &Path) {
+    fn prefetch(&self, path: &Path) {
         if self.0.is_empty() {
             return;
         }
@@ -110,6 +169,33 @@ fn mapped_pages(path: &Path, pid: u32) -> Option<Vec<u8>> {
         }
     }
     Some(bits)
+}
+
+#[test]
+fn python_advice_respects_memory_and_sparse_file_limits() {
+    let path = std::env::temp_dir().join(format!("pr-python-{}", std::process::id()));
+    let f = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let enough = Some(1024 * MIB);
+    f.set_len(RAM).unwrap();
+    assert!(startup_ranges(&f, enough).is_none());
+    f.write_all_at(&[1; PAGE], 0).unwrap();
+    f.write_all_at(&[2; PAGE], RAM - PAGE as u64).unwrap();
+    f.sync_all().unwrap();
+    assert!(startup_ranges(&f, None).is_none());
+    assert!(startup_ranges(&f, Some(1024 * MIB - 1)).is_none());
+    let ranges = startup_ranges(&f, enough).unwrap();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].start, 0);
+    assert_eq!(ranges[1].end, RAM);
+    assert!(super::sparse::bounded_extents(&f, RAM, 1).is_err());
+    f.set_len(PAGE as u64).unwrap();
+    assert!(startup_ranges(&f, enough).is_none());
 }
 
 #[test]

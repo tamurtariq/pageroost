@@ -20,6 +20,10 @@ fn seek(file: &File, start: u64, kind: i32) -> io::Result<u64> {
 }
 
 fn extents(file: &File, len: u64) -> Result<Vec<Range<u64>>> {
+    bounded_extents(file, len, usize::MAX)
+}
+
+pub(super) fn bounded_extents(file: &File, len: u64, max_ranges: usize) -> Result<Vec<Range<u64>>> {
     ensure!(file.metadata()?.len() == len, "wrong RAM size");
     let mut out = Vec::new();
     let mut at = 0;
@@ -33,6 +37,7 @@ fn extents(file: &File, len: u64) -> Result<Vec<Range<u64>>> {
             at <= start && start < end && end <= len && start % 4096 == 0 && end % 4096 == 0,
             "invalid RAM extents"
         );
+        ensure!(out.len() < max_ranges, "too many RAM extents");
         out.push(start..end);
         at = end;
     }

@@ -243,28 +243,33 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     let permit = readers::acquire();
     let wait = queued.elapsed();
     g.admit(&g.lease.generation)?;
-    if let Some(hints) = &cache.hints {
-        // Submit advisory reads alongside the jailer's ownership syncs.
-        // Thread creation failure falls back to ordinary demand paging.
+    let mut launch = || -> Result<()> {
+        j.start()?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while let Err(e) = transport::ready(root) {
+            j.check()?;
+            ensure!(Instant::now() < deadline, "restore API deadline: {e:#}");
+            thread::sleep(Duration::from_millis(2));
+        }
+        ensure!(
+            fs::metadata(format!("/proc/{}", j.child.as_ref().unwrap().id()))?.uid() == s.uid,
+            "restore privilege drop failed"
+        );
+        transport::restore(root)
+    };
+    let python = g.lease.config.runtime == "python";
+    if python || cache.hints.is_some() {
+        // Overlap advice with startup and load. Never leave a background
+        // reader running past this restore or into a later checkpoint.
         thread::scope(|scope| {
-            let _advice =
-                thread::Builder::new().spawn_scoped(scope, || hints.prefetch(&root.join("memory")));
-            j.start()
+            let _advice = thread::Builder::new().spawn_scoped(scope, || {
+                hints::prefetch(&root.join("memory"), python, cache.hints.as_ref());
+            });
+            launch()
         })?;
     } else {
-        j.start()?;
+        launch()?;
     }
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while let Err(e) = transport::ready(root) {
-        j.check()?;
-        ensure!(Instant::now() < deadline, "restore API deadline: {e:#}");
-        thread::sleep(Duration::from_millis(2));
-    }
-    ensure!(
-        fs::metadata(format!("/proc/{}", j.child.as_ref().unwrap().id()))?.uid() == s.uid,
-        "restore privilege drop failed"
-    );
-    transport::restore(root)?;
     let fallback = permit.is_none();
     drop(permit);
     let loaded = queued.elapsed();
