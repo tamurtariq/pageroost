@@ -1,4 +1,5 @@
 """No KVM or root required."""
+import errno
 import os
 from pathlib import Path
 import sys
@@ -130,3 +131,58 @@ class ImportTests(unittest.TestCase):
         (self.source / "fake\nheader.c").touch()
         with self.assertRaisesRegex(ValueError, "control character"):
             self.copy()
+
+    def test_baseline_independent_and_sanitized(self):
+        original = self.dest.with_name("baseline")
+        (self.source / "main.c").write_bytes(b"before")
+        (self.source / ".env").write_text("secret")
+        sub = self.source / "bin"
+        sub.mkdir()
+        (sub / "run").touch()
+        (sub / "run").chmod(0o755)
+        workspace.snapshot(self.source, self.dest, baseline=original)
+        for root in (self.dest, original):
+            self.assertFalse((root / ".env").exists())
+            self.assertEqual((root / "bin/run").stat().st_mode & 0o7777, 0o700)
+            self.assertEqual((root / "main.c").stat().st_nlink, 1)
+        (self.dest / "main.c").write_bytes(b"edited")
+        self.assertEqual((original / "main.c").read_bytes(), b"before")
+        self.assertEqual((self.source / "main.c").read_bytes(), b"before")
+
+    def test_sparse_image_and_fallback(self):
+        with tempfile.TemporaryFile() as disk:
+            disk.write(b"header")
+            disk.seek(131072)
+            disk.write(b"tail")
+            disk.truncate(262144)
+            disk.seek(0)
+            expected = disk.read()
+            seek = disk.seek
+            def no_hole(offset, kind=os.SEEK_SET):
+                if kind == os.SEEK_HOLE:
+                    raise OSError(errno.EINVAL, "unsupported")
+                return seek(offset, kind)
+            for impl in (seek, no_hole):
+                disk.seek(0)
+                with patch.object(disk, "seek", impl), tempfile.TemporaryFile() as out:
+                    workspace.write_image(disk, out)
+                    self.assertEqual(out.tell(), len(expected))
+                    out.seek(0)
+                    self.assertEqual(out.read(), expected)
+
+    def test_stream_pipe(self):
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb") as sink, tempfile.TemporaryFile() as disk:
+            disk.write(b"some bytes")
+            disk.seek(0)
+            workspace.write_image(disk, sink)
+            sink.close()
+            self.assertEqual(source.read(), b"some bytes")
+
+    def test_append_output_uses_dense_stream(self):
+        with tempfile.TemporaryFile() as disk, self.dest.open("ab") as out:
+            disk.seek(8192)
+            disk.write(b"end")
+            disk.seek(0)
+            workspace.write_image(disk, out)
+        self.assertEqual(self.dest.read_bytes(), bytes(8192) + b"end")

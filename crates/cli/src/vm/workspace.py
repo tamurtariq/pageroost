@@ -1,4 +1,6 @@
 """Build a bounded work disk as the invoking user. No host mounts or recipes."""
+import errno
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -60,15 +62,17 @@ def mount_id(fd):
     raise ValueError("cannot establish workspace mount identity")
 
 
-def snapshot(source, dest, runtime="c"):
+def snapshot(source, dest, runtime="c", *, baseline=None):
     remaining, entries, scans = LIMIT, ENTRIES, SCAN_LIMIT
 
-    def copy_tree(parent, target, depth):
+    def copy_tree(parent, target, original, depth):
         nonlocal remaining, entries, scans
         if depth > 32:
             raise ValueError("workspace exceeds 32 directory levels")
         initial = os.fstat(parent)
         target.mkdir(mode=0o700)
+        if original is not None:
+            original.mkdir(mode=0o700)
         with os.scandir(parent) as items:
             for item in items:
                 name = item.name
@@ -84,7 +88,7 @@ def snapshot(source, dest, runtime="c"):
                 entries -= 1
                 if entries < 0:
                     raise ValueError("workspace exceeds 2048 entries")
-                path = target / name
+                mirror = original / name if original is not None else None
                 info = item.stat(follow_symlinks=False)
                 # Pin the actual inode before opening it for I/O. Even a racing
                 # replacement with a device node must never open the device.
@@ -96,7 +100,7 @@ def snapshot(source, dest, runtime="c"):
                     if stat.S_ISDIR(info.st_mode):
                         child = os.open(".", DIR_FLAGS, dir_fd=pin)
                         try:
-                            copy_tree(child, path, depth+1)
+                            copy_tree(child, target / name, mirror, depth+1)
                         finally:
                             os.close(child)
                     elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -107,9 +111,12 @@ def snapshot(source, dest, runtime="c"):
                         if len(data) != info.st_size:
                             raise ValueError(f"file changed during import: {name!r}")
                         remaining -= len(data)
-                        with path.open("xb") as dest_file:
-                            dest_file.write(data)
-                            os.fchmod(dest_file.fileno(), 0o700 if info.st_mode & 0o111 else 0o600)
+                        # Materialize two distinct inodes from the same verified
+                        # bytes. Never reopen the source or link the two trees.
+                        mode = 0o700 if info.st_mode & 0o111 else 0o600
+                        stage(target / name, data, mode)
+                        if mirror is not None:
+                            stage(mirror, data, mode)
                     else:
                         raise ValueError(f"links and special files are unsupported: {name!r}")
                     unchanged(info, os.fstat(pin), name)
@@ -120,7 +127,7 @@ def snapshot(source, dest, runtime="c"):
     root = open_root(source)
     try:
         source_mount = mount_id(root)
-        copy_tree(root, dest, 0)
+        copy_tree(root, dest, baseline, 0)
     finally:
         os.close(root)
     if any((dest / name).is_file() for name in MAKEFILES):
@@ -134,6 +141,62 @@ def snapshot(source, dest, runtime="c"):
     raise ValueError(f"expected a top-level Makefile or compatible sources for runtime {runtime}")
 
 
+def stage(path, data, mode):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        pos = 0
+        while pos < len(data):
+            n = os.write(fd, data[pos:])
+            if not n:
+                raise OSError("short staging write")
+            pos += n
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def write_image(disk, output):
+    # The launcher provides an empty, private O_TMPFILE. Retain the full
+    # byte stream for pipes and nonempty files used by offline tooling.
+    fd = output.fileno()
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_size or output.tell()
+            or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND):
+        shutil.copyfileobj(disk, output)
+        return
+    length = os.fstat(disk.fileno()).st_size
+    pos = 0
+    while pos < length:
+        try:
+            try:
+                start = disk.seek(pos, os.SEEK_DATA)
+            except OSError as error:
+                if error.errno == errno.ENXIO and os.fstat(disk.fileno()).st_size == length:
+                    break  # Only a trailing hole remains.
+                raise
+            end = disk.seek(start, os.SEEK_HOLE)
+        except OSError as error:
+            if error.errno not in (errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS):
+                raise
+            # Rewind both streams even if earlier extents were copied.
+            disk.seek(0)
+            output.seek(0)
+            shutil.copyfileobj(disk, output)
+            return
+        if not pos <= start < end <= length:
+            raise ValueError("invalid work disk extent")
+        disk.seek(start)
+        output.seek(start)
+        pos = start
+        while pos < end:
+            chunk = disk.read(min(256 * 1024, end - pos))
+            if not chunk or output.write(chunk) != len(chunk):
+                raise OSError("short work disk transfer")
+            pos += len(chunk)
+    output.truncate(length)
+    output.seek(length)
+
+
 def main():
     if os.geteuid() == 0:
         raise ValueError("run the workspace importer as a normal user")
@@ -141,10 +204,8 @@ def main():
         root = Path(temp) / "disk"
         root.mkdir()
         root.chmod(0o755)
-        mode = snapshot(sys.argv[1], root / "import", sys.argv[2] if len(sys.argv) > 2 else "c")
-        # Copy only the already-validated staging tree, never reopen the source.
-        # The guest keeps this directory private to PID 1 on the session disk.
-        shutil.copytree(root / "import", root / "baseline")
+        mode = snapshot(sys.argv[1], root / "import", sys.argv[2] if len(sys.argv) > 2 else "c",
+                        baseline=root / "baseline")
         (root / "baseline").chmod(0o700)
         (root / "workspace-mode").write_text(mode)
         (root / "workspace-mode").chmod(0o444)
@@ -155,7 +216,7 @@ def main():
                         "-E", "root_owner=0:0", "-d", root, image],
                        check=True, stdout=sys.stderr, timeout=30)
         with image.open("rb") as disk:
-            shutil.copyfileobj(disk, sys.stdout.buffer)
+            write_image(disk, sys.stdout.buffer)
 
 
 def expired(_signum, _frame):
