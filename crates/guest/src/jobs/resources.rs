@@ -56,29 +56,6 @@ impl Capture {
     }
 }
 
-// Wait for output or pipe closure without continuously waking the guest
-// during quiet CPU work. Cancellation still needs a bounded check interval.
-fn wait_output(fds: &mut [libc::pollfd; 2], remaining: Duration) -> io::Result<()> {
-    let timeout = remaining.min(Duration::from_millis(12));
-    // SAFETY: both entries are initialized and the child owns the live pipes.
-    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout.as_millis() as i32) };
-    if n < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    } else {
-        for p in fds {
-            // HUP is level-triggered. Keep draining any remaining data in
-            // batch(), but never spin polling a permanently closed writer.
-            if p.revents & libc::POLLHUP != 0 {
-                p.fd = -1;
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn wait(
     child: &mut Child,
     out: &mut Capture,
@@ -86,17 +63,10 @@ pub(super) fn wait(
     start: Instant,
     budget: Duration,
 ) -> io::Result<&'static str> {
-    let mut pipes = [
+    for fd in [
         child.stdout.as_ref().unwrap().as_raw_fd(),
         child.stderr.as_ref().unwrap().as_raw_fd(),
-    ]
-    .map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    for pipe in &pipes {
-        let fd = pipe.fd;
+    ] {
         // SAFETY: these are the live read ends of this invocation's pipes.
         if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error());
@@ -112,7 +82,7 @@ pub(super) fn wait(
         let more = out.batch(child.stdout.as_mut().unwrap())?;
         let errors = err.batch(child.stderr.as_mut().unwrap())?;
         if !more && !errors {
-            wait_output(&mut pipes, budget.saturating_sub(start.elapsed()))?;
+            thread::sleep(Duration::from_millis(2));
         }
     }
     Ok("exited")
@@ -209,24 +179,6 @@ impl Pressure {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn closed_writer_does_not_mask_the_other_pipe() {
-        use std::io::Write;
-        let (reader, writer) = std::io::pipe().unwrap();
-        let (other, mut live) = std::io::pipe().unwrap();
-        drop(writer);
-        let mut pipes = [reader.as_raw_fd(), other.as_raw_fd()].map(|fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        });
-        wait_output(&mut pipes, Duration::ZERO).unwrap();
-        assert_eq!(pipes[0].fd, -1);
-        live.write_all(b"ready").unwrap();
-        wait_output(&mut pipes, Duration::ZERO).unwrap();
-        assert_ne!(pipes[1].revents & libc::POLLIN, 0);
-    }
 
     #[test]
     fn bounded_capture_survives_binary_output_and_keeps_a_diagnostic() {

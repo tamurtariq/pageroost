@@ -236,6 +236,15 @@ impl Timer {
             let python = gate.lease.config.runtime == "python";
             drop(gate);
             if let Some(child) = &jail.child {
+                // Only after verification and admission. Placement is advisory
+                // and lasts for this VMM, never the supervisor or next boot.
+                if python && super::super::sessions::sibling_restore() {
+                    let index = (slot.cid - super::super::FIRST.cid) as usize;
+                    match crate::placement::spread(child.id(), index, true) {
+                        Ok(_) => eprintln!("Restore CPU siblings slot={index}"),
+                        Err(e) => eprintln!("Restore CPU placement unavailable: {e:#}"),
+                    }
+                }
                 self.cache.after_wake(slot, child.id(), python);
             }
             return Ok(false);

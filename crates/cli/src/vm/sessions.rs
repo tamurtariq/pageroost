@@ -1,6 +1,7 @@
 //! Names are labels inside private jails. Only compiled-in slots select paths,
 //! jailer credentials, unit names and vsock CIDs.
 use super::{SLOTS, Slot, probe_slot, slot};
+
 use anyhow::{Context, Result, bail, ensure};
 use pr_protocol::Reply;
 use serde_json::json;
@@ -150,7 +151,12 @@ pub(super) fn launch(
         .transpose()?;
     let result = Command::new("/usr/bin/systemd-run")
         .args(disk.as_ref().map(super::workspace::handoff))
-        .args(lease.map(|v| format!("--setenv=PAGEROOST_API_LEASE={v}")))
+        .args(
+            lease
+                .as_ref()
+                .map(|v| format!("--setenv=PAGEROOST_API_LEASE={v}")),
+        )
+        .args(lease.map(|_| restore_cpu_arg(std::env::var(RESTORE_CPU).ok().as_deref())))
         .args([
             "--quiet",
             "--collect",
@@ -177,6 +183,35 @@ pub(super) fn launch(
     );
     println!("Ready: {name} ({})", s.name);
     Ok(())
+}
+
+const RESTORE_CPU: &str = "PAGEROOST_PYTHON_RESTORE_CPU";
+
+fn restore_cpu_arg(mode: Option<&str>) -> String {
+    let value = if mode == Some("siblings") {
+        "siblings"
+    } else {
+        "off"
+    };
+    format!("--setenv={RESTORE_CPU}={value}")
+}
+
+pub(super) fn sibling_restore() -> bool {
+    std::env::var(RESTORE_CPU).as_deref() == Ok("siblings")
+}
+
+#[test]
+fn restore_placement_is_opt_in_and_cannot_forward_other_values() {
+    assert_eq!(
+        restore_cpu_arg(Some("siblings")),
+        "--setenv=PAGEROOST_PYTHON_RESTORE_CPU=siblings"
+    );
+    for mode in [None, Some(""), Some("siblings other")] {
+        assert_eq!(
+            restore_cpu_arg(mode),
+            "--setenv=PAGEROOST_PYTHON_RESTORE_CPU=off"
+        );
+    }
 }
 
 pub(super) fn destroy(id: &str) -> Result<()> {
