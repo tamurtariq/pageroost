@@ -52,6 +52,12 @@ fn plan(mut seek: impl FnMut(u64, i32) -> std::io::Result<u64>) -> Option<Vec<(u
 }
 
 pub(crate) fn prime(file: &File, cpu: &impl AsRawFd) {
+    if let Err(reason) = try_prime(file, cpu) {
+        eprintln!("PageRoost prefault skipped={reason}");
+    }
+}
+
+fn try_prime(file: &File, cpu: &impl AsRawFd) -> Result<&'static str, &'static str> {
     let started = Instant::now();
     let seek = |offset, whence| {
         // SAFETY: live snapshot fd, no pointers. Restore the shared offset after scanning.
@@ -59,11 +65,14 @@ pub(crate) fn prime(file: &File, cpu: &impl AsRawFd) {
         u64::try_from(result).map_err(|_| std::io::Error::last_os_error())
     };
     let Ok(saved) = seek(0, libc::SEEK_CUR) else {
-        return;
+        return Err("offset");
     };
     let runs = plan(seek);
-    let _ = seek(saved, libc::SEEK_SET);
-    let Some(runs) = runs else { return };
+    seek(saved, libc::SEEK_SET).map_err(|_| "reset_offset")?;
+    let runs = runs.ok_or("extent_scan_or_budget")?;
+    if runs.is_empty() {
+        return Err("empty");
+    }
     // Queue file reads before the synchronous KVM requests fault in the mapping.
     // Never advise across a hole, even on a large sparse memory file.
     for &(start, end) in &runs {
@@ -82,8 +91,13 @@ pub(crate) fn prime(file: &File, cpu: &impl AsRawFd) {
     }
     let mut bytes = 0;
     let mut calls = 0;
+    let mut status = "complete";
     'outer: for (mut gpa, end) in runs {
-        while gpa < end && calls < 512 && started.elapsed() < Duration::from_millis(200) {
+        while gpa < end {
+            if calls >= 512 || started.elapsed() >= Duration::from_millis(200) {
+                status = "budget";
+                break 'outer;
+            }
             let size = (end - gpa).min(2 << 20);
             let mut request = kvm_bindings::kvm_pre_fault_memory {
                 gpa,
@@ -95,7 +109,12 @@ pub(crate) fn prime(file: &File, cpu: &impl AsRawFd) {
             // The restored vCPU is stopped. The ioctl only borrows the live request.
             const _: () = assert!(size_of::<kvm_bindings::kvm_pre_fault_memory>() == 64);
             let result = unsafe { libc::ioctl(cpu.as_raw_fd(), 0xc040_aed5u32 as _, &mut request) };
-            if result != 0 || request.size >= size || request.gpa != gpa + (size - request.size) {
+            if result != 0 {
+                status = "ioctl";
+                break 'outer;
+            }
+            if request.size >= size || request.gpa != gpa + (size - request.size) {
+                status = "progress";
                 break 'outer;
             }
             bytes += request.gpa - gpa;
@@ -103,7 +122,8 @@ pub(crate) fn prime(file: &File, cpu: &impl AsRawFd) {
         }
     }
     eprintln!(
-        "PageRoost prefault bytes={bytes} calls={calls} elapsed_us={}",
+        "PageRoost prefault bytes={bytes} calls={calls} elapsed_us={} status={status}",
         started.elapsed().as_micros()
     );
+    Ok(status)
 }

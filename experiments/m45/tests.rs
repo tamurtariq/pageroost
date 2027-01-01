@@ -1,6 +1,24 @@
 // Compile against the same dependencies as the Firecracker build.
 use super::*;
 
+#[test]
+fn unsupported_ioctl_leaves_the_snapshot_alone() {
+    use std::io::{Seek, Write};
+    use std::os::fd::FromRawFd;
+
+    // SAFETY: valid C string. Transfer the fresh descriptor once after checking it.
+    let fd = unsafe { libc::memfd_create(c"m45-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0);
+    // SAFETY: this test owns the new memfd.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(RAM).unwrap();
+    let other = File::open("/dev/null").unwrap();
+    assert_eq!(try_prime(&file, &other), Err("empty"));
+    file.write_all(&[1; 4096]).unwrap();
+    assert_eq!(try_prime(&file, &other), Ok("ioctl"));
+    assert_eq!(file.stream_position().unwrap(), 4096);
+}
+
 fn ranges(input: &[u64]) -> Option<Vec<(u64, u64)>> {
     let mut offsets = input.iter().copied();
     plan(|_, _| {

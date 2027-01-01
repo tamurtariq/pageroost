@@ -93,12 +93,47 @@ const M45_PIN: Option<&str> = if cfg!(feature = "kvm-prefault") {
     None
 };
 const FC: &str = match M45_PIN {
-    Some(pin) => pin,
+    Some(pin) => {
+        assert!(valid_pin(pin), "expected 64 lowercase hex digits for M45");
+        pin
+    }
     None => "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a",
 };
 
+const fn valid_pin(pin: &str) -> bool {
+    let bytes = pin.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !matches!(bytes[i], b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+        i += 1;
+    }
+    i == 64
+}
+
+fn prefault_requested(pinned: bool, mode: Option<&str>) -> bool {
+    pinned && mode == Some("on")
+}
+
 fn prefault_enabled() -> bool {
-    M45_PIN.is_some() && std::env::var("PAGEROOST_KVM_PREFAULT").as_deref() == Ok("on")
+    prefault_requested(
+        M45_PIN.is_some(),
+        std::env::var("PAGEROOST_KVM_PREFAULT").ok().as_deref(),
+    )
+}
+
+#[test]
+fn prefault_requires_pinned_build_and_exact_opt_in() {
+    assert!(valid_pin(FC));
+    for pin in ["", "abc", &"A".repeat(64), &"g".repeat(64)] {
+        assert!(!valid_pin(pin));
+    }
+    assert!(prefault_requested(true, Some("on")));
+    assert!(!prefault_requested(false, Some("on")));
+    for mode in [None, Some("off"), Some("ON"), Some("on ")] {
+        assert!(!prefault_requested(true, mode));
+    }
 }
 const JAILER: &str = "774afbfb220a3eceadaf33175076ae7cfcfb00ddef9d862091b0f56ab1eb51d6";
 static STOP: AtomicBool = AtomicBool::new(false);
