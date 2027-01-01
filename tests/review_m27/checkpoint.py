@@ -35,7 +35,10 @@ def client(case):
         return session(h, "stats")
 
     def job(number, tool):
-        out = session(h, "run", id=number, tool=tool, timeout_ms=10000)
+        # Touching 1,344 MiB can take over 10 s on nested KVM. The burst
+        # fixture checks admission after release, not allocation throughput.
+        budget = 45000 if case == "burst" and tool == "build" else 10000
+        out = session(h, "run", id=number, tool=tool, timeout_ms=budget)
         assert out["boot_id"] == h["generation"] and out["exit"] == 0, out
         return out
 
