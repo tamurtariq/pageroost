@@ -105,7 +105,7 @@ fn major_faults(stat: &str) -> Option<u64> {
 
 fn next_radius(pages: usize, faults: Option<u64>) -> usize {
     match faults {
-        Some(4..) => (pages + 8).min(32),
+        Some(4..) => (pages + 8).min(16),
         Some(0..=1) => pages.saturating_sub(4),
         _ => pages,
     }
@@ -142,15 +142,24 @@ impl Hints {
     }
 
     pub(super) fn refresh(&mut self, path: &Path, pid: u32) {
-        let sample = Self::learn(path, pid);
-        if !sample.spans.is_empty() {
-            self.spans = sample.spans;
+        // The first wake used broad startup advice, so its fault count
+        // cannot predict misses with the narrower repeat-wake map.
+        if self.spans.is_empty() {
+            *self = Self::learn(path, pid);
+            self.radius_pages = 8;
+            return;
         }
         let faults = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
             .as_deref()
             .and_then(major_faults);
         self.radius_pages = next_radius(self.radius_pages, faults);
+        if matches!(faults, Some(4..)) {
+            let sample = Self::learn(path, pid);
+            if !sample.spans.is_empty() {
+                self.spans = sample.spans;
+            }
+        }
     }
 
     // Keep every sampled page. Expand into adjacent gaps only while there
@@ -160,7 +169,7 @@ impl Hints {
         if self.radius_pages == 0 || headroom.unwrap_or(0) < 1024 * MIB {
             return self.spans.clone();
         }
-        let mut extra = 8 * MIB as usize;
+        let mut extra = 4 * MIB as usize;
         let mut out: Vec<Range<usize>> = Vec::with_capacity(self.spans.len());
         for (i, r) in self.spans.iter().enumerate() {
             let prev = out.last().map_or(0, |p| p.end);
@@ -328,7 +337,7 @@ fn adapts_to_major_faults_only_with_headroom() {
     );
     assert_eq!(major_faults("missing"), None);
     assert_eq!(next_radius(0, Some(4)), 8);
-    assert_eq!(next_radius(32, Some(20)), 32);
+    assert_eq!(next_radius(16, Some(20)), 16);
     assert_eq!(next_radius(8, Some(1)), 4);
     assert_eq!(next_radius(0, Some(0)), 0);
     assert_eq!(next_radius(8, None), 8);
@@ -348,12 +357,12 @@ fn adapts_to_major_faults_only_with_headroom() {
         spans: (0..MAX_RANGES)
             .map(|i| i * 128 * PAGE..(i * 128 + 16) * PAGE)
             .collect(),
-        radius_pages: 32,
+        radius_pages: 16,
     };
     let ranges = scattered.ranges(Some(1024 * MIB));
     assert_eq!(
         ranges.iter().map(|r| r.len()).sum::<usize>(),
-        24 * MIB as usize
+        20 * MIB as usize
     );
     assert!(
         scattered
