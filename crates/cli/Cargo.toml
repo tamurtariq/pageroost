@@ -11,7 +11,7 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["firecracker", "microvm", "kvm", "sandbox", "linux"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["build.rs", "src/**/*.rs", "src/vm/workspace.py", "README.md", "LICENSE"]
+include = ["build.rs", "src/**/*.rs", "src/vm/workspace.py", "src/vm/files.py", "README.md", "LICENSE"]
 
 [build-dependencies]
 serde_json.workspace = true

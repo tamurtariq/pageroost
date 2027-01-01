@@ -13,6 +13,7 @@ use std::{
 };
 
 mod profile;
+mod workspace;
 
 const GROUP: &str = "/sys/fs/cgroup/tools";
 const OUTPUT: usize = 4096;
@@ -57,6 +58,7 @@ fn imported() -> bool {
 
 pub fn setup() -> io::Result<()> {
     if imported() {
+        std::os::unix::fs::chown("/work/baseline", Some(0), Some(0))?;
         std::os::unix::fs::chown("/work/workspace-mode", Some(0), Some(0))?;
         own_import(std::path::Path::new("/work/import"), 0)?;
     }
@@ -148,6 +150,53 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
         return reply(s, boot, 0, "stale");
     }
     match job.action {
+        Action::Workspace { ref request } => {
+            use pr_protocol::Workspace;
+            let edit = match request {
+                Workspace::Edit { id, .. } => Some(*id),
+                _ => None,
+            };
+            let id = edit.unwrap_or(0);
+            if edit.is_some() {
+                if let Some((key, out)) = s.history.iter().find(|(_, out)| out.id == id) {
+                    return if *key == job.action {
+                        out.clone()
+                    } else {
+                        reply(s, boot, id, "conflict")
+                    };
+                }
+                if id <= s.latest {
+                    return reply(s, boot, id, "rejected");
+                }
+            }
+            // No guest workload may mutate the tree during a file operation.
+            if s.active.is_some() || s.worker.is_some() || resources::ready().is_err() {
+                return reply(s, boot, id, "busy");
+            }
+            if !imported() {
+                return reply(s, boot, id, "unsupported");
+            }
+            let result = workspace::apply(request, s.latest);
+            if edit.is_some() {
+                s.latest = id;
+                s.waiting = None;
+            }
+            let mut out = reply(s, boot, id, "ok");
+            match result {
+                Ok(data) => out.stdout = data,
+                Err(e) => {
+                    out.state = "rejected".into();
+                    out.stderr = e.to_string();
+                }
+            }
+            if edit.is_some() {
+                if s.history.len() == CACHE {
+                    s.history.pop_front();
+                }
+                s.history.push_back((job.action, out.clone()));
+            }
+            out
+        }
         Action::Worker { enabled } => {
             if imported() || s.active.is_some() || enabled == s.worker.is_some() {
                 return reply(s, boot, 0, "rejected");
@@ -212,7 +261,12 @@ pub fn dispatch(job: Job, boot: &str) -> Outcome {
             if s.active.is_some() {
                 return reply(s, boot, id, "busy");
             }
-            if id <= s.latest || !(1..=10000).contains(&timeout_ms) {
+            let limit = if matches!(tool, pr_protocol::Tool::Build | pr_protocol::Tool::Test) {
+                pr_protocol::MAX_TOOL_MS
+            } else {
+                10_000
+            };
+            if id <= s.latest || !(1..=limit).contains(&timeout_ms) {
                 return reply(s, boot, id, "rejected");
             }
             s.active = Some(id);

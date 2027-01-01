@@ -58,11 +58,17 @@ def client(case):
         wait(lambda: stats()["checkpointed"], 20)
         assert job(2, "test")["stdout"].strip() == "PASS 1"
     elif case in ("restore", "terminal", "manifest", "restart"):
+        test_id = 2
+        if case == "restart":
+            edit = dict(op="edit", id=2, path="note", expected="missing", change={"write": "ok"})
+            saved = session(h, "workspace", request=edit)
+            assert saved["state"] == "ok"
+            test_id = 3
         wait(lambda: stats()["checkpointed"])
         event("disconnect")
         start = time.monotonic()
         try:
-            job(2, "test")
+            job(test_id, "test")
         except ApiError as e:
             assert str(e) == ("restore_unrecoverable" if case == "terminal" else "restore_failed"), e
         else:
@@ -75,11 +81,16 @@ def client(case):
             assert stats()["checkpointed"] and not stats()["snapshot_failed"]
             assert job(1, "build") == original
             assert not stats()["checkpoint_deferred"]
-            result = job(2, "test")
+            if case == "restart":
+                assert session(h, "workspace", request=edit)["stdout"] == saved["stdout"]
+                read = dict(op="read", path="note", offset=0, latest=2, baseline=False)
+                assert session(h, "workspace", request=read)["stdout"] == b"ok".hex()
+                assert session(h, "workspace", request=dict(read, baseline=True))["state"] == "rejected"
+            result = job(test_id, "test")
             assert result["stdout"].strip() == "PASS 1"
-            assert job(2, "test") == result
+            assert job(test_id, "test") == result
             wait(lambda: stats()["checkpointed"])
-            assert session(h, "status")["latest"] == 2
+            assert session(h, "status")["latest"] == test_id
         else:
             assert not stats()["checkpointed"] and stats()["snapshot_failed"]
             assert stats()["state"] == call("list")[0]["state"] == "restore_unrecoverable"

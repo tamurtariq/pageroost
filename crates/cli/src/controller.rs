@@ -105,7 +105,11 @@ fn ms() -> u64 {
 
 pub fn submit(base: &Path, boot: &str, action: Action) -> Result<Outcome> {
     let mut stream = UnixStream::connect(base.join("control.sock"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let budget = match action {
+        Action::Exec { timeout_ms, .. } => timeout_ms.clamp(10_000, pr_protocol::MAX_TOOL_MS),
+        _ => 10_000,
+    };
+    stream.set_read_timeout(Some(Duration::from_millis(u64::from(budget) + 5000)))?;
     stream.set_write_timeout(Some(Duration::from_secs(1)))?;
     send(
         &mut stream,

@@ -54,6 +54,9 @@ enum Method {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Workspace {
+        request: pr_protocol::Workspace,
+    },
     Heartbeat {},
     Stats {},
     Status {},
@@ -85,7 +88,7 @@ fn source(root: &Path, workspace: &Path) -> Result<PathBuf> {
 
 fn execution(id: u64, tool: Tool, timeout_ms: u32) -> Result<Work> {
     ensure!(
-        id > 0 && (1..=10_000).contains(&timeout_ms),
+        id > 0 && (1..=pr_protocol::MAX_TOOL_MS).contains(&timeout_ms),
         "invalid_request"
     );
     ensure!(matches!(tool, Tool::Build | Tool::Test), "unsupported_tool");
@@ -328,7 +331,10 @@ impl Service {
             }
             if matches!(
                 action,
-                Action::Run { .. } | Action::Status {} | Action::Resume {}
+                Action::Workspace { .. }
+                    | Action::Run { .. }
+                    | Action::Status {}
+                    | Action::Resume {}
             ) {
                 let start = std::time::Instant::now();
                 gate = snapshot::request(slot, gate)?;
@@ -336,6 +342,20 @@ impl Service {
             }
         }
         match action {
+            Action::Workspace { request } => {
+                let flight = gate.flight()?;
+                let woke = idle::wake(&gate, slot)?.is_some() || restored.is_some();
+                let enabled = gate.lease.config.idle_ms.is_some();
+                gate.admit(generation)?;
+                drop(gate);
+                let out = job(root, generation, Work::Workspace { request });
+                if enabled {
+                    idle::touch(&flight).context("outcome_unknown")?;
+                }
+                let mut data = json!(out.context("outcome_unknown")?);
+                data["woke"] = woke.into();
+                Ok(data)
+            }
             Action::Heartbeat {} => {
                 gate.lease.renew(&gate.base, time)?;
                 Ok(describe(&gate.lease, time))

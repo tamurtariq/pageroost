@@ -1,5 +1,6 @@
 mod api;
 mod doctor;
+mod files;
 mod recovery;
 mod sessions;
 mod workspace;
@@ -180,6 +181,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    #[command(flatten)]
+    Files(files::Commands),
+    #[command(hide = true)]
+    WorkspaceBridge {
+        name: String,
+    },
     /// Serve the local v1 agent API for the invoking account.
     Serve {
         /// Only import relative project paths below this trusted directory.
@@ -278,11 +285,15 @@ enum Action {
     /// Build the imported project or the bundled example.
     Build {
         id: String,
+        #[arg(long,default_value_t=10_000, value_parser=clap::value_parser!(u32).range(1..=120_000))]
+        timeout_ms: u32,
     },
     /// Run project tests. Supply VALUE only for the bundled example.
     Test {
         id: String,
         value: Option<u32>,
+        #[arg(long,default_value_t=10_000, value_parser=clap::value_parser!(u32).range(1..=120_000))]
+        timeout_ms: u32,
     },
     /// Run a fixed offline workload inside a live guest and print JSON.
     Exec {
@@ -817,14 +828,14 @@ fn command(id: &str, action: Work) -> Result<()> {
     check_outcome(&result)
 }
 
-fn run_tool(id: &str, tool: Tool, value: u32) -> Result<()> {
+fn run_tool(id: &str, tool: Tool, value: u32, timeout_ms: u32) -> Result<()> {
     let result = dispatch(
         id,
         Work::Exec {
             id: 0,
             tool,
             value,
-            timeout_ms: 10_000,
+            timeout_ms,
         },
     )?;
     print!("{}", result.stdout);
@@ -855,6 +866,9 @@ fn check_outcome(result: &pr_protocol::Outcome) -> Result<()> {
 }
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Action::Files(command) = cli.action {
+        return files::run(command);
+    }
     // SAFETY: ID queries have no preconditions. Signal handler only stores an atomic flag.
     unsafe {
         ensure!(
@@ -865,6 +879,8 @@ pub fn run() -> Result<()> {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }
     match cli.action {
+        Action::Files(_) => unreachable!(),
+        Action::WorkspaceBridge { name } => files::bridge(&name)?,
         Action::Serve {
             workspace_root,
             cache,
@@ -876,9 +892,13 @@ pub fn run() -> Result<()> {
         } => doctor::run(&runtime_cache(cache, runtime.as_deref())?, json)?,
         Action::List { json } => sessions::list(json)?,
         Action::Stats { id, json } => sessions::stats(&id, json)?,
-        Action::Edit { id, value } => run_tool(&id, Tool::Edit, value)?,
-        Action::Build { id } => run_tool(&id, Tool::Build, 0)?,
-        Action::Test { id, value } => {
+        Action::Edit { id, value } => run_tool(&id, Tool::Edit, value, 10_000)?,
+        Action::Build { id, timeout_ms } => run_tool(&id, Tool::Build, 0, timeout_ms)?,
+        Action::Test {
+            id,
+            value,
+            timeout_ms,
+        } => {
             let imported = sessions::imported(&id)?;
             ensure!(
                 value.is_some() || imported,
@@ -888,7 +908,7 @@ pub fn run() -> Result<()> {
                 value.is_none() || !imported,
                 "use test {id} without a value for an imported workspace"
             );
-            run_tool(&id, Tool::Test, value.unwrap_or_default())?;
+            run_tool(&id, Tool::Test, value.unwrap_or_default(), timeout_ms)?;
         }
         Action::Exec {
             id,

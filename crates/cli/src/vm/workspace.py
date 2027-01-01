@@ -142,6 +142,10 @@ def main():
         root.mkdir()
         root.chmod(0o755)
         mode = snapshot(sys.argv[1], root / "import", sys.argv[2] if len(sys.argv) > 2 else "c")
+        # Copy only the already-validated staging tree, never reopen the source.
+        # The guest keeps this directory private to PID 1 on the session disk.
+        shutil.copytree(root / "import", root / "baseline")
+        (root / "baseline").chmod(0o700)
         (root / "workspace-mode").write_text(mode)
         (root / "workspace-mode").chmod(0o444)
         image = Path(temp) / "work.ext4"

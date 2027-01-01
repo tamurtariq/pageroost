@@ -135,6 +135,9 @@ case ${1:-help} in
         echo '  ./pageroost create dev-01    Start a named background session'
         echo '  ./pageroost create app --workspace ./examples/vector'
         echo '  ./pageroost build app        Compile the imported project'
+        echo '  ./pageroost files app        List guest digests and generation'
+        echo '  ./pageroost edit-file --help Replace, create or delete one guest file'
+        echo '  ./pageroost export app changes.patch --patch'
         echo '  ./pageroost test app         Run its tests'
         echo '  ./pageroost list             Show occupied slots'
         echo '  ./pageroost edit dev-01 42   Edit the sample project'
@@ -162,6 +165,9 @@ for arg in "$@"; do
     case "$arg" in --help|-h|--version|-V) exec "$bin" "$@";; esac
 done
 case "$1" in
+    files|edit-file|export)
+        exec "$bin" "$@"
+        ;;
     doctor|create|serve)
         explicit=false
         profile=false

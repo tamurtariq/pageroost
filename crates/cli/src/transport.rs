@@ -265,7 +265,13 @@ fn dispatch(
         pr_protocol::Action::Exec { id, .. } => Some(id),
         _ => None,
     };
-    stream.set_read_timeout(Some(Duration::from_secs(13)))?;
+    let budget = match action {
+        pr_protocol::Action::Exec { timeout_ms, .. } => {
+            timeout_ms.clamp(10_000, pr_protocol::MAX_TOOL_MS)
+        }
+        _ => 10_000,
+    };
+    stream.set_read_timeout(Some(Duration::from_millis(u64::from(budget) + 3000)))?;
     let mut frame = Vec::new();
     send(
         &mut frame,

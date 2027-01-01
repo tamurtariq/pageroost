@@ -25,7 +25,7 @@ fn explicit_execution_is_bounded() {
     for (id, tool, timeout) in [
         (0, Tool::Test, 1),
         (1, Tool::Build, 0),
-        (1, Tool::Test, 10001),
+        (1, Tool::Test, pr_protocol::MAX_TOOL_MS + 1),
         (1, Tool::Edit, 1),
         (1, Tool::Search, 1),
         (1, Tool::Burst, 1),
@@ -33,6 +33,7 @@ fn explicit_execution_is_bounded() {
         assert!(execution(id, tool, timeout).is_err());
     }
     for tool in [Tool::Build, Tool::Test] {
+        assert!(execution(9, tool, pr_protocol::MAX_TOOL_MS).is_ok());
         assert_eq!(
             execution(9, tool, 10000).unwrap(),
             Work::Exec {

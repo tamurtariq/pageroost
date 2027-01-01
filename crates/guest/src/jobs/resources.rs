@@ -28,9 +28,11 @@ impl Capture {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             };
-            let take = n.min(OUTPUT - self.bytes.len());
-            self.bytes.extend_from_slice(&buf[..take]);
-            self.truncated |= take < n;
+            self.bytes.extend_from_slice(&buf[..n]);
+            if self.bytes.len() > OUTPUT {
+                self.truncated = true;
+                self.bytes.drain(OUTPUT / 2..self.bytes.len() - OUTPUT / 2);
+            }
         }
         Ok(true)
     }
@@ -42,11 +44,15 @@ impl Capture {
     }
 
     pub(super) fn text(self, prefix: &str) -> (String, bool) {
-        let mut text = String::from(prefix);
-        text.push_str(&String::from_utf8_lossy(&self.bytes));
-        let truncated = self.truncated || text.len() > OUTPUT;
-        text.truncate(text.floor_char_boundary(OUTPUT));
-        (text, truncated)
+        let text = format!("{prefix}{}", String::from_utf8_lossy(&self.bytes));
+        if !self.truncated && text.len() <= OUTPUT {
+            return (text, false);
+        }
+        const MARK: &str = "\n[... output truncated ...]\n";
+        let half = (OUTPUT - MARK.len()) / 2;
+        let left = text.floor_char_boundary(half);
+        let right = text.ceil_char_boundary(text.len() - (OUTPUT - MARK.len() - half));
+        (format!("{}{}{}", &text[..left], MARK, &text[right..]), true)
     }
 }
 
@@ -185,6 +191,17 @@ mod tests {
         let (text, truncated) = capture.text("disk full\n");
         assert!(text.starts_with("disk full\n") && truncated);
         assert!(text.len() <= OUTPUT);
+    }
+
+    #[test]
+    fn keeps_utf8_failure_tail_across_many_batches() {
+        let bytes = format!("start{}last error 🦀", "界".repeat(120_000));
+        let mut capture = Capture::default();
+        capture.finish(&mut bytes.as_bytes()).unwrap();
+        let (text, cut) = capture.text("hint\n");
+        assert!(cut && text.len() <= OUTPUT && text.starts_with("hint\nstart"));
+        assert!(text.contains("output truncated") && text.ends_with("last error 🦀"));
+        assert!(!text.contains('�'));
     }
 
     #[test]

@@ -25,7 +25,9 @@ def call(op, **fields):
     if len(payload) > 65536:
         raise ValueError("request too large")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(120 if op == "create" else 20)
+        action = fields.get("action", {})
+        budget = action.get("timeout_ms", 0) if action.get("op") == "run" else 0
+        sock.settimeout(120 if op == "create" else 50 + min(120000, max(0, budget)) / 1000)
         sock.connect(f"/run/pageroost-api-{os.getuid()}/v1.sock")
         sock.sendall(struct.pack(">I", len(payload)) + payload)
         size, = struct.unpack(">I", _read(sock, 4))

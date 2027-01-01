@@ -7,6 +7,36 @@ pub const PORT: u32 = 5000;
 pub const PROFILE: &str = "minimal-v1";
 pub const CODING: &str = "offline-coding-v1";
 const MAX: usize = 65536;
+pub const MAX_TOOL_MS: u32 = 120_000;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Workspace {
+    List {
+        baseline: bool,
+        offset: usize,
+        latest: Option<u64>,
+    },
+    Read {
+        baseline: bool,
+        path: String,
+        offset: u64,
+        latest: Option<u64>,
+    },
+    Edit {
+        id: u64,
+        path: String,
+        expected: String,
+        change: Change,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Write(String),
+    Delete,
+}
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +56,9 @@ pub enum Tool {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Workspace {
+        request: Workspace,
+    },
     Exec {
         id: u64,
         tool: Tool,

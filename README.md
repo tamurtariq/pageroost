@@ -111,6 +111,6 @@ Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remo
 
 ## Contributing
 
-See the [v0.2 plan for workspace export and MCP](docs/v0.2-plan.md). Both features are proposals.
+Building from source? Try the [M32 workspace round trip](docs/m32.md) to edit guest files, run longer tests and bring back a patch or a selected artifact. The v0.1.3 download still has one-way import. MCP remains in the [v0.2 plan](docs/v0.2-plan.md).
 
 Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.

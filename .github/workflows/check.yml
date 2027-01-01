@@ -56,6 +56,7 @@ jobs:
           python -m unittest discover -s tests/m20
           python -m unittest discover -s tests/m22
           python -m unittest discover -s tests/review_m27
+          python -m unittest discover -s tests/m32
           bash -n tests/review_m27/kvm.sh
           cargo build --locked -p pageroost
           target/debug/pageroost --version | grep -F "($(git rev-parse HEAD))"
