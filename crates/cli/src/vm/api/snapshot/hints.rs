@@ -29,6 +29,13 @@ fn startup_ranges(file: &File, headroom: Option<u64>) -> Option<Vec<Range<u64>>>
     (bytes > 0 && bytes <= PYTHON_LIMIT).then_some(ranges)
 }
 
+// Keep the broad Python read off the wake path once we know which pages
+// were present at the first verified status reply. Empty hints can also
+// mean pagemap is unavailable, so retain the original startup path then.
+pub(super) fn defer_python(python: bool, learned: Option<&Hints>) -> bool {
+    python && learned.is_some_and(|h| !h.0.is_empty())
+}
+
 pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
     if python {
         let start = std::time::Instant::now();
@@ -42,7 +49,12 @@ pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
         }
     }
     if let Some(hints) = learned {
-        hints.prefetch(path);
+        let start = std::time::Instant::now();
+        let bytes = hints.prefetch(path);
+        eprintln!(
+            "Wake advised_bytes={bytes} submit_us={}",
+            start.elapsed().as_micros()
+        );
     }
 }
 
@@ -104,23 +116,28 @@ impl Hints {
             .unwrap_or_default()
     }
 
-    fn prefetch(&self, path: &Path) {
+    fn prefetch(&self, path: &Path) -> usize {
         if self.0.is_empty() {
-            return;
+            return 0;
         }
-        let Ok(f) = File::open(path) else { return };
+        let Ok(f) = File::open(path) else { return 0 };
+        let mut advised = 0;
         for r in &self.0 {
             // SAFETY: the fd remains open and these are bounded ranges from
             // this session's last verified wake. Failure leaves lazy paging.
-            unsafe {
+            let rc = unsafe {
                 libc::posix_fadvise(
                     f.as_raw_fd(),
                     r.start as i64,
                     r.len() as i64,
                     libc::POSIX_FADV_WILLNEED,
-                );
+                )
+            };
+            if rc == 0 {
+                advised += r.len();
             }
         }
+        advised
     }
 }
 
@@ -231,6 +248,17 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         assert_eq!(hints.0[0], offset..offset + PAGE);
     }
     assert!(Hints::learn(&path, std::process::id()).0.is_empty());
+}
+
+#[test]
+fn defer_only_after_learning_a_python_wake() {
+    let empty = Hints::default();
+    let learned = Hints::from_residency(&[0, 1, 1, 0]);
+    assert!(!defer_python(true, None));
+    assert!(!defer_python(true, Some(&empty)));
+    assert!(!defer_python(false, Some(&learned)));
+    assert!(defer_python(true, Some(&learned)));
+    assert_eq!(learned.prefetch(Path::new("")), 0);
 }
 
 #[test]

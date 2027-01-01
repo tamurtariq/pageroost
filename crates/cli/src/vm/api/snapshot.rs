@@ -103,9 +103,15 @@ pub(super) struct Cache {
 impl Cache {
     // Learn once per supervisor, after admitting the client again. Late
     // touches by the first tool only affect which ranges get advice.
-    pub(super) fn learn(&mut self, slot: Slot, pid: u32) {
+    pub(super) fn after_wake(&mut self, slot: Slot, pid: u32, python: bool) {
+        let path = Path::new(slot.root).join("memory");
+        if hints::defer_python(python, self.hints.as_ref()) {
+            // The verified session is already available to the client. Keep
+            // advice synchronous here so it cannot outlive the supervisor.
+            hints::prefetch(&path, true, None);
+        }
         self.hints
-            .get_or_insert_with(|| hints::Hints::learn(&Path::new(slot.root).join("memory"), pid));
+            .get_or_insert_with(|| hints::Hints::learn(&path, pid));
     }
     fn verify_tools(&mut self, base: &Path) -> Result<()> {
         let jailer = base.join("bin/jailer");
@@ -327,12 +333,13 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         transport::restore(root)
     };
     let python = g.lease.config.runtime == "python";
+    let startup = python && !hints::defer_python(python, cache.hints.as_ref());
     if python || cache.hints.is_some() {
         // Overlap advice with startup and load. Never leave a background
         // reader running past this restore or into a later checkpoint.
         thread::scope(|scope| {
             let _advice = thread::Builder::new().spawn_scoped(scope, || {
-                hints::prefetch(&root.join("memory"), python, cache.hints.as_ref());
+                hints::prefetch(&root.join("memory"), startup, cache.hints.as_ref());
             });
             launch()
         })?;

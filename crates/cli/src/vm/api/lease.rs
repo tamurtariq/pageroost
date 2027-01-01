@@ -233,9 +233,10 @@ impl Timer {
                 return Ok(true);
             }
             super::snapshot::service(jail, &gate, &mut self.cache)?;
+            let python = gate.lease.config.runtime == "python";
             drop(gate);
             if let Some(child) = &jail.child {
-                self.cache.learn(slot, child.id());
+                self.cache.after_wake(slot, child.id(), python);
             }
             return Ok(false);
         }
