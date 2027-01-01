@@ -101,17 +101,23 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    // Learn once per supervisor, after admitting the client again. Late
-    // touches by the first tool only affect which ranges get advice.
+    // Sample after admission. Late touches can affect advice, never state.
     pub(super) fn after_wake(&mut self, slot: Slot, pid: u32, python: bool) {
         let path = Path::new(slot.root).join("memory");
-        if hints::defer_python(python, self.hints.as_ref()) {
+        let deferred = hints::defer_python(python, self.hints.as_ref());
+        if python {
+            self.hints
+                .get_or_insert_with(Default::default)
+                .refresh(&path, pid);
+        } else {
+            self.hints
+                .get_or_insert_with(|| hints::Hints::learn(&path, pid));
+        }
+        if deferred {
             // The verified session is already available to the client. Keep
             // advice synchronous here so it cannot outlive the supervisor.
             hints::prefetch(&path, true, None);
         }
-        self.hints
-            .get_or_insert_with(|| hints::Hints::learn(&path, pid));
     }
     fn verify_tools(&mut self, base: &Path) -> Result<()> {
         let jailer = base.join("bin/jailer");

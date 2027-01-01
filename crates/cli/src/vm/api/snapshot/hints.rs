@@ -33,7 +33,7 @@ fn startup_ranges(file: &File, headroom: Option<u64>) -> Option<Vec<Range<u64>>>
 // were present at the first verified status reply. Empty hints can also
 // mean pagemap is unavailable, so retain the original startup path then.
 pub(super) fn defer_python(python: bool, learned: Option<&Hints>) -> bool {
-    python && learned.is_some_and(|h| !h.0.is_empty())
+    python && learned.is_some_and(|h| !h.spans.is_empty())
 }
 
 pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
@@ -52,8 +52,9 @@ pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
         let start = std::time::Instant::now();
         let bytes = hints.prefetch(path);
         eprintln!(
-            "Wake advised_bytes={bytes} submit_us={}",
-            start.elapsed().as_micros()
+            "Wake advised_bytes={bytes} submit_us={} radius_pages={}",
+            start.elapsed().as_micros(),
+            hints.radius_pages
         );
     }
 }
@@ -87,7 +88,28 @@ fn python_startup(path: &Path) -> Option<u64> {
 }
 
 #[derive(Default)]
-pub(super) struct Hints(Vec<Range<usize>>);
+pub(super) struct Hints {
+    spans: Vec<Range<usize>>,
+    radius_pages: usize,
+}
+
+// One VMM process per restore. Field 12 excludes faults in its children.
+fn major_faults(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(9)?
+        .parse()
+        .ok()
+}
+
+fn next_radius(pages: usize, faults: Option<u64>) -> usize {
+    match faults {
+        Some(4..) => (pages + 8).min(32),
+        Some(0..=1) => pages.saturating_sub(4),
+        _ => pages,
+    }
+}
 
 impl Hints {
     fn from_residency(bits: &[u8]) -> Self {
@@ -107,7 +129,10 @@ impl Hints {
             budget -= end - start;
             start = end;
         }
-        Self(out)
+        Self {
+            spans: out,
+            radius_pages: 0,
+        }
     }
 
     pub(super) fn learn(path: &Path, pid: u32) -> Self {
@@ -116,13 +141,58 @@ impl Hints {
             .unwrap_or_default()
     }
 
+    pub(super) fn refresh(&mut self, path: &Path, pid: u32) {
+        let sample = Self::learn(path, pid);
+        if !sample.spans.is_empty() {
+            self.spans = sample.spans;
+        }
+        let faults = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .as_deref()
+            .and_then(major_faults);
+        self.radius_pages = next_radius(self.radius_pages, faults);
+    }
+
+    // Keep every sampled page. Expand into adjacent gaps only while there
+    // is spare budget. Never bridge a hole by more than the chosen radius
+    // per side, and merge touching requests.
+    fn ranges(&self, headroom: Option<u64>) -> Vec<Range<usize>> {
+        if self.radius_pages == 0 || headroom.unwrap_or(0) < 1024 * MIB {
+            return self.spans.clone();
+        }
+        let mut extra = 8 * MIB as usize;
+        let mut out: Vec<Range<usize>> = Vec::with_capacity(self.spans.len());
+        for (i, r) in self.spans.iter().enumerate() {
+            let prev = out.last().map_or(0, |p| p.end);
+            let next = self.spans.get(i + 1).map_or(RAM as usize, |p| p.start);
+            let left = (r.start - prev).min(self.radius_pages * PAGE).min(extra);
+            extra -= left;
+            let right = (next - r.end).min(self.radius_pages * PAGE).min(extra);
+            extra -= right;
+            let span = r.start - left..r.end + right;
+            if let Some(last) = out.last_mut()
+                && last.end == span.start
+            {
+                last.end = span.end;
+            } else {
+                out.push(span);
+            }
+        }
+        out
+    }
+
     fn prefetch(&self, path: &Path) -> usize {
-        if self.0.is_empty() {
+        if self.spans.is_empty() {
             return 0;
         }
         let Ok(f) = File::open(path) else { return 0 };
         let mut advised = 0;
-        for r in &self.0 {
+        let headroom = if self.radius_pages > 0 {
+            super::super::writers::available()
+        } else {
+            None
+        };
+        for r in self.ranges(headroom) {
             // SAFETY: the fd remains open and these are bounded ranges from
             // this session's last verified wake. Failure leaves lazy paging.
             let rc = unsafe {
@@ -244,10 +314,53 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         let hints = Hints::learn(&path, std::process::id());
         assert_eq!(libc::munmap(ptr, PAGE), 0);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(hints.0.len(), 1);
-        assert_eq!(hints.0[0], offset..offset + PAGE);
+        assert_eq!(hints.spans.len(), 1);
+        assert_eq!(hints.spans[0], offset..offset + PAGE);
     }
-    assert!(Hints::learn(&path, std::process::id()).0.is_empty());
+    assert!(Hints::learn(&path, std::process::id()).spans.is_empty());
+}
+
+#[test]
+fn adapts_to_major_faults_only_with_headroom() {
+    assert_eq!(
+        major_faults("123 (a ) vm) S 1 2 3 4 5 6 7 8 12 44"),
+        Some(12)
+    );
+    assert_eq!(major_faults("missing"), None);
+    assert_eq!(next_radius(0, Some(4)), 8);
+    assert_eq!(next_radius(32, Some(20)), 32);
+    assert_eq!(next_radius(8, Some(1)), 4);
+    assert_eq!(next_radius(0, Some(0)), 0);
+    assert_eq!(next_radius(8, None), 8);
+    assert_eq!(next_radius(8, Some(3)), 8);
+    let end = RAM as usize;
+    let hints = Hints {
+        spans: vec![0..PAGE, 3 * PAGE..4 * PAGE, end - PAGE..end],
+        radius_pages: 8,
+    };
+    assert_eq!(hints.ranges(None), hints.spans);
+    assert_eq!(hints.ranges(Some(1024 * MIB - 1)), hints.spans);
+    assert_eq!(
+        hints.ranges(Some(1024 * MIB)),
+        [0..12 * PAGE, end - 9 * PAGE..end]
+    );
+    let scattered = Hints {
+        spans: (0..MAX_RANGES)
+            .map(|i| i * 128 * PAGE..(i * 128 + 16) * PAGE)
+            .collect(),
+        radius_pages: 32,
+    };
+    let ranges = scattered.ranges(Some(1024 * MIB));
+    assert_eq!(
+        ranges.iter().map(|r| r.len()).sum::<usize>(),
+        24 * MIB as usize
+    );
+    assert!(
+        scattered
+            .spans
+            .iter()
+            .all(|r| ranges.iter().any(|s| s.start <= r.start && r.end <= s.end))
+    );
 }
 
 #[test]
@@ -264,15 +377,15 @@ fn defer_only_after_learning_a_python_wake() {
 #[test]
 fn hints_are_bounded_and_skip_cold_holes() {
     assert_eq!(
-        Hints::from_residency(&[0, 1, 3, 0, 2, 1]).0,
+        Hints::from_residency(&[0, 1, 3, 0, 2, 1]).spans,
         [PAGE..3 * PAGE, 5 * PAGE..6 * PAGE]
     );
     assert_eq!(
-        Hints::from_residency(&[1; MAX_PAGES * 2]).0[0].len(),
+        Hints::from_residency(&[1; MAX_PAGES * 2]).spans[0].len(),
         MAX_PAGES * PAGE
     );
     assert_eq!(
-        Hints::from_residency(&[1, 0].repeat(500)).0.len(),
+        Hints::from_residency(&[1, 0].repeat(500)).spans.len(),
         MAX_RANGES
     );
 }
