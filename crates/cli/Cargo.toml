@@ -16,6 +16,7 @@ include = ["build.rs", "src/**/*.rs", "src/vm/workspace.py", "src/vm/files.py", 
 [features]
 # Experimental host-side paging policy for repeat Python restores.
 narrow-python-wake = []
+kvm-prefault = ["narrow-python-wake"]
 
 [build-dependencies]
 serde_json.workspace = true

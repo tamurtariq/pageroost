@@ -156,6 +156,10 @@ pub(super) fn launch(
                 .as_ref()
                 .map(|v| format!("--setenv=PAGEROOST_API_LEASE={v}")),
         )
+        .args(
+            (lease.is_some() && super::prefault_enabled())
+                .then_some("--setenv=PAGEROOST_KVM_PREFAULT=on"),
+        )
         .args(lease.map(|_| restore_cpu_arg(std::env::var(RESTORE_CPU).ok().as_deref())))
         .args([
             "--quiet",

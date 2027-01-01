@@ -86,7 +86,20 @@ fn isolated_slots() {
         assert!(slot(malformed).is_err());
     }
 }
-const FC: &str = "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a";
+// A research build pins its own VMM at compile time. No runtime digest overrides.
+const M45_PIN: Option<&str> = if cfg!(feature = "kvm-prefault") {
+    option_env!("PAGEROOST_M45_FC_SHA256")
+} else {
+    None
+};
+const FC: &str = match M45_PIN {
+    Some(pin) => pin,
+    None => "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a",
+};
+
+fn prefault_enabled() -> bool {
+    M45_PIN.is_some() && std::env::var("PAGEROOST_KVM_PREFAULT").as_deref() == Ok("on")
+}
 const JAILER: &str = "774afbfb220a3eceadaf33175076ae7cfcfb00ddef9d862091b0f56ab1eb51d6";
 static STOP: AtomicBool = AtomicBool::new(false);
 extern "C" fn stop(_: i32) {
@@ -535,6 +548,9 @@ impl Jail {
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
+        if prefault_enabled() {
+            cmd.arg("--pageroost-prefault");
+        }
         recovery::record(self.slot, &self.lease, true, None)?;
         let parent = std::process::id();
         // SAFETY: prctl is a direct Linux syscall, with no allocation in the child.
