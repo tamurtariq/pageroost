@@ -368,14 +368,16 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         std::ptr::write_volatile(ptr.cast::<u8>().add(len - PAGE), 2);
         // Private COW pages in holes are present but have no backing bytes.
         std::ptr::write_volatile(ptr.cast::<u8>().add(gap + PAGE), 3);
+        // tmpfs may materialize the hole on the private fault. Only
+        // extents still reported as holes should be excluded.
+        let page = offset / PAGE + 1;
+        let backed = data_pages(&file).iter().any(|span| span.contains(&page));
         let sparse = Hints::learn(&path, std::process::id(), true);
         let full = Hints::learn(&path, std::process::id(), false);
         assert_eq!(libc::munmap(ptr, len), 0);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            sparse.spans,
-            vec![offset..offset + PAGE, second..second + PAGE]
-        );
+        let first_end = offset + if backed { 2 * PAGE } else { PAGE };
+        assert_eq!(sparse.spans, vec![offset..first_end, second..second + PAGE]);
         assert_eq!(
             full.spans,
             vec![offset..offset + 2 * PAGE, second..second + PAGE]
