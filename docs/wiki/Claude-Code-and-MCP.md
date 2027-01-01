@@ -4,7 +4,7 @@
 
 This exercise gives Claude Code a disposable Python project. You will close the client, let the VM checkpoint, reconnect and bring a reviewed patch back to Linux. The model runs outside the guest. Use only the public fixture. Tool results can reach your model provider.
 
-**Test scope.** We ran Claude Code on Windows with Ubuntu 24.04 under WSL2. Ubuntu 26.04 passed the guest and API checks only. The Claude test started the installed API binary directly with the test account identity. We exercised the `pageroost serve` launcher separately in API tests. The complete interactive launcher sequence below was not tested as one run.
+**Test scope.** We ran Claude Code on Windows with Ubuntu 24.04 under WSL2. Ubuntu 26.04 passed the guest and API checks only. The Claude test started the installed API binary directly with the test account identity. The installation checks exercised `pageroost serve` separately with the bundled API examples. The complete interactive launcher sequence below was not tested as one run.
 
 ## 1. Prepare Ubuntu
 
@@ -36,7 +36,7 @@ If setup stops, inspect the first error and any directories already created befo
 
 ## 2. Configure the client
 
-Save the tested [Windows with WSL2 JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/windows-wsl.json) or [Linux JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/linux.json) as `my-pageroost.json` in a private, empty client directory outside the project. The older JSON in the pinned checkout expects a source build.
+Save the pinned [Windows with WSL2 JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/windows-wsl.json) or [Linux JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/linux.json) as `my-pageroost.json` in a private, empty client directory outside the project. We exercised the Windows template after substituting the distro, username and home paths. We reviewed the Linux template without running Claude Code on Linux. The older JSON in the pinned checkout expects a source build.
 
 - For PowerShell use the registered distro from `wsl.exe -l -v` after `-d` and the Ubuntu username after `-u`.
 - In either config replace every `/home/developer` with the absolute Linux home printed earlier. JSON does not expand `$HOME`. Check the adapter script path, projects root, exports directory and installed `0.2.0/libexec/pageroost`.
