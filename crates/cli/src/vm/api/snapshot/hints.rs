@@ -36,27 +36,6 @@ pub(super) fn defer_python(python: bool, learned: Option<&Hints>) -> bool {
     python && learned.is_some_and(|h| !h.spans.is_empty())
 }
 
-// Own the worker for exactly one restore. Never carry a file descriptor,
-// mapping or in-flight read into the next save or a failed restore retry.
-pub(in crate::vm::api) struct ReadAhead(Option<std::thread::JoinHandle<()>>);
-
-impl ReadAhead {
-    pub(super) fn start(path: std::path::PathBuf) -> Option<Self> {
-        std::thread::Builder::new()
-            .spawn(move || prefetch(&path, true, None))
-            .ok()
-            .map(|worker| Self(Some(worker)))
-    }
-}
-
-impl Drop for ReadAhead {
-    fn drop(&mut self) {
-        if let Some(worker) = self.0.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
 pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
     if python {
         let start = std::time::Instant::now();
@@ -241,15 +220,37 @@ impl Hints {
     }
 }
 
+// A private write into a snapshot hole can set the pagemap present bit,
+// but there are no backing bytes to prefetch there. For sparse checkpoints
+// read only entries covering data. Fall back to the original scan if the
+// filesystem cannot provide a small, aligned extent list.
+fn data_pages(file: &File) -> Vec<Range<usize>> {
+    match super::sparse::bounded_extents(file, RAM, MAX_RANGES) {
+        Ok(extents) => extents
+            .into_iter()
+            .map(|r| r.start as usize / PAGE..r.end as usize / PAGE)
+            .collect(),
+        Err(_) => std::iter::once(0..RAM as usize / PAGE).collect(),
+    }
+}
+
+fn overlap(mapping: Range<usize>, extent: &Range<usize>) -> Option<Range<usize>> {
+    let start = mapping.start.max(extent.start);
+    let end = mapping.end.min(extent.end);
+    (start < end).then_some(start..end)
+}
+
 // mincore also sees speculative filesystem read-ahead. Only use the present
 // bit for pages mapped in the supervised child's private RAM file. Match by
 // device and inode because the jailer changes the path. Nothing here is
 // required for restore, including access to the child's procfs entries.
 fn mapped_pages(path: &Path, pid: u32) -> Option<Vec<u8>> {
-    let memory = path.metadata().ok()?;
+    let file = File::open(path).ok()?;
+    let memory = file.metadata().ok()?;
     if memory.len() != RAM {
         return None;
     }
+    let pages = data_pages(&file);
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
     let pagemap = File::open(format!("/proc/{pid}/pagemap")).ok()?;
     let mut bits = vec![0; RAM as usize / PAGE];
@@ -273,16 +274,21 @@ fn mapped_pages(path: &Path, pid: u32) -> Option<Vec<u8>> {
         let count = hex(end)?.checked_sub(start)? / PAGE;
         remaining = remaining.checked_sub(count)?;
         let first = hex(offset)? / PAGE;
-        let out = bits.get_mut(first..first.checked_add(count)?)?;
-        let mut at = (start / PAGE * 8) as u64;
-        for chunk in out.chunks_mut(buf.len() / 8) {
-            let data = &mut buf[..chunk.len() * 8];
-            pagemap.read_exact_at(data, at).ok()?;
-            for (bit, entry) in chunk.iter_mut().zip(data.chunks_exact(8)) {
-                // Linux x86-64 pagemap bit 63 is present.
-                *bit |= entry[7] >> 7;
+        let end = first.checked_add(count)?;
+        if end > bits.len() {
+            return None;
+        }
+        for span in pages.iter().filter_map(|r| overlap(first..end, r)) {
+            let mut at = ((start / PAGE + (span.start - first)) * 8) as u64;
+            for chunk in bits[span].chunks_mut(buf.len() / 8) {
+                let data = &mut buf[..chunk.len() * 8];
+                pagemap.read_exact_at(data, at).ok()?;
+                for (bit, entry) in chunk.iter_mut().zip(data.chunks_exact(8)) {
+                    // Linux x86-64 pagemap bit 63 is present.
+                    *bit |= entry[7] >> 7;
+                }
+                at += data.len() as u64;
             }
-            at += data.len() as u64;
         }
     }
     Some(bits)
@@ -308,6 +314,8 @@ fn python_advice_respects_memory_and_sparse_file_limits() {
     assert!(startup_ranges(&f, Some(1024 * MIB - 1)).is_none());
     let ranges = startup_ranges(&f, enough).unwrap();
     assert_eq!(ranges.len(), 2);
+    let last = RAM as usize / PAGE - 1;
+    assert_eq!(data_pages(&f), vec![0..1, last..last + 1]);
     assert_eq!(ranges[0].start, 0);
     assert_eq!(ranges[1].end, RAM);
     assert!(super::sparse::bounded_extents(&f, RAM, 1).is_err());
@@ -328,21 +336,26 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         .unwrap();
     file.set_len(RAM).unwrap();
     let offset = 12 * PAGE;
-    // SAFETY: use a single page in this test's private file. Only touch
+    file.write_all_at(&[1; PAGE], offset as u64).unwrap();
+    file.sync_all().unwrap();
+    // Map an untouched gap before the data page. The pagemap read must
+    // use the virtual address of the intersection, not the mapping base.
+    let gap = 4 * PAGE;
+    // SAFETY: use a mapping in this test's private file. Only touch
     // the mapping after checking mmap succeeded and before unmapping.
     unsafe {
         let ptr = libc::mmap(
             std::ptr::null_mut(),
-            PAGE,
+            gap + PAGE,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE,
             file.as_raw_fd(),
-            offset as libc::off_t,
+            (offset - gap) as libc::off_t,
         );
         assert_ne!(ptr, libc::MAP_FAILED);
-        std::ptr::write_volatile(ptr.cast::<u8>(), 1);
+        std::ptr::write_volatile(ptr.cast::<u8>().add(gap), 1);
         let hints = Hints::learn(&path, std::process::id());
-        assert_eq!(libc::munmap(ptr, PAGE), 0);
+        assert_eq!(libc::munmap(ptr, gap + PAGE), 0);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(hints.spans.len(), 1);
         assert_eq!(hints.spans[0], offset..offset + PAGE);
@@ -421,13 +434,10 @@ fn hints_are_bounded_and_skip_cold_holes() {
 }
 
 #[test]
-fn dropping_read_ahead_drains_worker_even_on_early_return() {
-    use std::sync::mpsc;
-    let (tx, rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        tx.send(()).unwrap();
-    });
-    drop(ReadAhead(Some(worker)));
-    rx.try_recv().unwrap();
+fn sparse_scan_clips_each_extent_to_the_mapping() {
+    assert_eq!(overlap(12..20, &(4..12)), None);
+    assert_eq!(overlap(12..20, &(20..21)), None);
+    assert_eq!(overlap(12..20, &(8..14)), Some(12..14));
+    assert_eq!(overlap(12..20, &(16..22)), Some(16..20));
+    assert_eq!(overlap(12..20, &(14..16)), Some(14..16));
 }
