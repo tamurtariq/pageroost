@@ -190,7 +190,7 @@ else:
 def standalone(root):
     env = dict(os.environ, SUDO_UID="1000", SUDO_GID="1000")
     sp.run([cli, "create", "direct", "--runtime", "python", "--cache", cache,
-            "--workspace", root + "/fresh"], check=True, env=env)
+            "--workspace", root + "/fresh"], check=True, env=env, timeout=120)
     try:
         def bridge(generation, request):
             packet = files.frame(dict(generation=generation, request=request))
@@ -208,13 +208,13 @@ def standalone(root):
         reply = bridge(listing["boot_id"], dict(op="edit", path="another", id=1,
                                                expected="missing", change={"write": "ok"}))
         assert reply["state"] == "ok"
-        sp.run([cli, "test", "direct"], check=True)
+        sp.run([cli, "test", "direct"], check=True, timeout=45)
         result = sp.run([cli, "build", "direct", "--timeout-ms", "20000"],
                         capture_output=True, timeout=30)
         assert result.returncode == 0 and b"LAST" in result.stderr, result.stderr[-200:]
         print("PASS standalone bridge list/edit and CLI test/slow build", flush=True)
     finally:
-        sp.run([cli, "destroy", "direct"], check=True)
+        sp.run([cli, "destroy", "direct"], check=True, timeout=45)
 
 
 if os.getuid():
@@ -232,6 +232,7 @@ else:
             with tempfile.TemporaryDirectory(dir="/var/tmp") as tools:
                 client = Path(tools) / "pageroost"
                 shutil.copyfile(cli, client)
+                assert hashlib.sha256(client.read_bytes()).digest() == hashlib.sha256(Path(cli).read_bytes()).digest()
                 client.chmod(0o755)
                 os.chmod(tools, 0o711)
                 sp.run([sys.executable, "-IB", __file__, client, cache], cwd=root, user=1000,

@@ -16,7 +16,7 @@ Remove tokens, names, host paths, private code and service addresses. Never atta
 
 | Version | Reporting guidance |
 | --- | --- |
-| Main and the latest developer preview, currently v0.1.3 | Report suspected security problems with the exact revision. Fixes may ship in a subsequent preview. |
+| Main and the latest developer preview, currently v0.2.0 | Report suspected security problems with the exact revision. Fixes may ship in a subsequent preview. |
 | Earlier previews, including the v0.1.1 container | Include the affected version and whether the current source also exhibits the problem. No backport commitment. |
 
 PageRoost is a developer preview for one trusted local account and reviewed, offline projects. It runs privileged setup and supervision on Linux, uses the Firecracker jailer and exposes a local Unix socket API. It does not provide a multi-tenant service or a guarantee for hostile code. Treat AI-generated changes and build scripts as untrusted until reviewed.
