@@ -2,7 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
-| [M46](m46.md) · incomplete pilot | Four concurrent Python sessions on one AC-powered WSL2 boot | Lean startup cut initial minor faults by 24%. First-test latency did not improve against the same upstream compact VMM. The reverse run awaits AC. |
+| [M46](m46.md) | Four Python sessions, two AC-powered WSL2 boots | Lean Python cut write-related KVM events by 1.4% versus M45, but first-test p99 rose from 1,090 to 1,274 ms. All configurations parked near 101 MiB. |
 | [M45](m45.md) | Four concurrent Python file tests, two WSL2 boots | Pre-faulting reduced KVM exits but raised first-test p99 from 1,018 to 1,345 ms against the identical build with it off. Keep it disabled. |
 | [M44](m44.md) · opt-in experiment | Four concurrent Python file tests after restore on WSL2 | Narrow repeat wake reduced observed first-test p99 from 3,202 to 1,398 ms. Parked memory stayed near 112 MiB. The 500 ms target remains open. |
 | [M40](m40.md) · source experiment | Four WSL2 boots, identical binaries, two CPU and two file tests per burst | Neither setting met 500 ms first-test p99. Keep placement off by default. |
