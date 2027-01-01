@@ -40,10 +40,15 @@ retains its upstream pin and will never pass the custom flag.
 
 Start `serve` separately with `PAGEROOST_KVM_PREFAULT=off` and then `on`
 in the server environment. Recreate sessions between runs. Only `on` enables
-the switch. This affects all eligible restores in those sessions, including
+the switch. The supervisor gets this setting when the API launches a leased
+session. Ordinary systemd sessions do not inherit it through that path.
+This affects all eligible restores in those API sessions, including
 non-Python guests. Use the supervisor's console.log in the lab to check
-`PageRoost prefault bytes=`. A switch alone does not demonstrate successful
-pre-faulting. No installer, jailer, seccomp rules or guest checks are changed.
+`PageRoost prefault bytes=`. Verify positive bytes. Current builds also log
+`skipped=` for scan, offset, budget or empty-plan failures and `status=` for
+completion, budget exhaustion, ioctl failure or invalid progress. Disabled and
+ineligible mappings never enter the hook. No installer, jailer, seccomp rules
+or guest checks are changed.
 
 The hook runs after restoring the vCPU state, before vCPU threads start. It
 requires one vCPU, one zero-based 2 GiB file mapping at offset zero and no
@@ -53,6 +58,8 @@ The [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html) allows partial
 progress. Each KVM_PRE_FAULT_MEMORY request covers at most 2 MiB. The loop
 checks elapsed time before each request and stops after 512 calls, 200 ms,
 an error or no progress. This is a soft submission limit. A blocking ioctl
-can overrun it. Unsupported kernels keep ordinary demand paging. A populated
+can overrun it. A returned ioctl error including EINTR stops further requests
+and leaves demand paging in place. A policy that kills the VMM on a forbidden
+syscall cannot be handled this way. A populated
 translation may still fault on write. This is synchronous restore work and
 does not guarantee a faster test.

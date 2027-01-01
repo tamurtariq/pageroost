@@ -71,6 +71,11 @@ jobs:
           cargo clippy --locked -p pageroost --all-targets --features narrow-python-wake -- -D warnings
           cargo build --locked -p pageroost --features narrow-python-wake
           cargo test --locked -p pageroost --features narrow-python-wake
+      - name: Check experimental VMM flag gating with a test-only pin
+        if: runner.os == 'Linux'
+        env:
+          PAGEROOST_M45_FC_SHA256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+        run: cargo test --locked -p pageroost --features kvm-prefault prefault_requires_pinned_build_and_exact_opt_in
       - run: python -m unittest discover -s bench/m2
       - run: python -m unittest discover -s bench/m3
       - run: python -m unittest discover -s bench/m5
