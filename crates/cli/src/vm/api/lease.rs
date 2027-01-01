@@ -10,6 +10,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Admission has completed. A scheduling hint must never invalidate a wake.
+fn place_after_restore(
+    slot: Slot,
+    python: bool,
+    enabled: bool,
+    apply: impl FnOnce(usize) -> Result<()>,
+) {
+    if !python || !enabled {
+        return;
+    }
+    let Some(index) = super::super::SLOTS.iter().position(|s| s.cid == slot.cid) else {
+        eprintln!("Restore CPU placement unavailable: unknown slot");
+        return;
+    };
+    match apply(index) {
+        Ok(()) => eprintln!("Restore CPU siblings slot={index}"),
+        Err(e) => eprintln!("Restore CPU placement unavailable: {e:#}"),
+    }
+}
+
+#[test]
+fn placement_is_optional_and_failure_is_nonfatal() {
+    let mut slot = super::super::FIRST;
+    for (python, enabled) in [(true, false), (false, true), (false, false)] {
+        place_after_restore(slot, python, enabled, |_| {
+            panic!("unexpected affinity change")
+        });
+    }
+    slot.cid = 0;
+    place_after_restore(slot, true, true, |_| panic!("invalid slot"));
+    for (index, slot) in super::super::SLOTS.into_iter().enumerate() {
+        let mut seen = None;
+        place_after_restore(slot, true, true, |actual| {
+            seen = Some(actual);
+            anyhow::bail!("restricted cpuset")
+        });
+        assert_eq!(seen, Some(index));
+    }
+}
+
 pub(super) fn now() -> Result<u64> {
     let mut t = libc::timespec {
         tv_sec: 0,
@@ -238,13 +278,12 @@ impl Timer {
             if let Some(child) = &jail.child {
                 // Only after verification and admission. Placement is advisory
                 // and lasts for this VMM, never the supervisor or next boot.
-                if python && super::super::sessions::sibling_restore() {
-                    let index = (slot.cid - super::super::FIRST.cid) as usize;
-                    match crate::placement::spread(child.id(), index, true) {
-                        Ok(_) => eprintln!("Restore CPU siblings slot={index}"),
-                        Err(e) => eprintln!("Restore CPU placement unavailable: {e:#}"),
-                    }
-                }
+                place_after_restore(
+                    slot,
+                    python,
+                    super::super::sessions::sibling_restore(),
+                    |index| crate::placement::spread(child.id(), index, true).map(drop),
+                );
                 self.cache.after_wake(slot, child.id(), python);
             }
             return Ok(false);

@@ -148,6 +148,13 @@ def kvm_receipt(tree, cache, revision):
     passed = [line for line in run.stdout.splitlines() if line.startswith("PASS ")]
     if passed != [f"PASS {case}" for case in KVM_CASES]:
         raise ValueError("incomplete KVM regression suite")
+    workspace = subprocess.run([*prefix, "python3", "-IB", "tests/m32/kvm.py", cli, cache],
+                               cwd=ROOT, text=True, stdout=subprocess.PIPE)
+    print(workspace.stdout, end="")
+    workspace.check_returncode()
+    if not workspace.stdout.endswith("PASS workspace-roundtrip\n"):
+        raise ValueError("incomplete KVM workspace regression suite")
+    passed.append("PASS workspace-roundtrip")
     return (f"revision {revision}\nhost {os.uname().release}\n"
             f"cli_sha256 {digest(cli)}\nrootfs_sha256 {digest(image / 'rootfs.ext4')}\n"
             + "\n".join(passed) + "\n")

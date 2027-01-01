@@ -95,11 +95,18 @@ class Package(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, results.replace("PASS manifest\n", ""))
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 package.kvm_receipt(self.tree, self.cache, revision)
-            run.return_value = subprocess.CompletedProcess([], 0, results)
+            recovery = subprocess.CompletedProcess([], 0, results)
+            run.side_effect = [recovery, subprocess.CompletedProcess([], 0, "PASS partial\n")]
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                package.kvm_receipt(self.tree, self.cache, revision)
+            run.side_effect = [recovery, subprocess.CompletedProcess([], 1, "PASS workspace-roundtrip\n")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                package.kvm_receipt(self.tree, self.cache, revision)
+            run.side_effect = [recovery, subprocess.CompletedProcess([], 0, "PASS workspace-roundtrip\n")]
             receipt = package.kvm_receipt(self.tree, self.cache, revision)
             self.assertIn(revision, receipt)
             self.assertIn(hashlib.sha256(b"host").hexdigest(), receipt)
-            self.assertTrue(receipt.endswith(results))
+            self.assertTrue(receipt.endswith(results + "PASS workspace-roundtrip\n"))
 
     def test_generated_installer_rejects_corrupt_archive_before_extraction(self):
         archive = self.top / "input.tar.gz"

@@ -227,10 +227,18 @@ else:
                        env=dict(os.environ, SUDO_UID="1000", SUDO_GID="1000"))
         try:
             wait(sock.is_socket)
-            sp.run([sys.executable, "-IB", __file__, cli, cache], cwd=root, user=1000,
-                   group=1000, extra_groups=[], env=dict(PATH="/usr/bin:/bin", HOME=root),
-                   check=True, timeout=240)
+            # Packaging stages the CLI under a private directory. Only expose
+            # the unprivileged client to the test UID. Root keeps using cli.
+            with tempfile.TemporaryDirectory(dir="/var/tmp") as tools:
+                client = Path(tools) / "pageroost"
+                shutil.copyfile(cli, client)
+                client.chmod(0o755)
+                os.chmod(tools, 0o711)
+                sp.run([sys.executable, "-IB", __file__, client, cache], cwd=root, user=1000,
+                       group=1000, extra_groups=[], env=dict(PATH="/usr/bin:/bin", HOME=root),
+                       check=True, timeout=240)
         finally:
             api.terminate()
             api.wait(timeout=10)
         standalone(root)
+    print("PASS workspace-roundtrip", flush=True)
