@@ -1,6 +1,6 @@
 # PageRoost developer handbook
 
-[Project overview](../README.md) · [v0.2.0 release notes](release-v0.2.0.md) · [Report a problem](https://github.com/tamurtariq/pageroost/issues/new/choose) · [Security policy](../SECURITY.md)
+[Developer wiki](wiki/README.md) | [Project overview](../README.md) · [v0.2.0 release notes](release-v0.2.0.md) · [Report a problem](https://github.com/tamurtariq/pageroost/issues/new/choose) · [Security policy](../SECURITY.md)
 
 PageRoost gives a long-running AI coding agent a private Linux workspace between tool calls. The model runs outside the guest. Use this guide with the **v0.2.0 developer preview** and trusted local projects. Older milestone pages include historical experiments. When commands differ, start with the [installation guide](install.md) for this release.
 

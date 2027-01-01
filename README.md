@@ -4,7 +4,7 @@
 
 **Keep a coding agent’s workspace between tool calls and give memory back to the host while it waits.** PageRoost runs trusted builds and tests in a small, offline Linux microVM. Your model, credentials and agent orchestrator stay on the host.
 
-[Quickstart](#60-second-quickstart-after-installation) · [Developer handbook](docs/README.md) · [Claude Code and MCP](docs/m33.md) · [Benchmarks](docs/benchmarks.md) · [Project page](https://tools.foviq.com/open-source/pageroost/)
+[Quickstart](#60-second-quickstart-after-installation) · [Developer handbook](docs/README.md) | [Wiki](docs/wiki/README.md) · [Claude Code and MCP](docs/m33.md) · [Benchmarks](docs/benchmarks.md) · [Project page](https://tools.foviq.com/open-source/pageroost/)
 
 Suppose an agent fixes a failing Python test, then waits for a developer to review the change. PageRoost can checkpoint the session and stop Firecracker during the wait. When the agent returns, it can rerun tests against the edited files and export a patch. The original project stays untouched. [Try that workflow with Claude Code](https://github.com/tamurtariq/pageroost-mcp#try-the-failing-test).
 
@@ -88,7 +88,7 @@ After installation, run the [standalone PageRoost MCP adapter](https://github.co
 
 Both thresholds count from the last tool completion or explicit wake. For example, `idle_ms=5000`, `snapshot_ms=120000` and `ttl_s=600` request suspension after five seconds and a checkpoint after two minutes. A parked session still occupies one of eight slots.
 
-Allow 2,128 MiB and 64 free inodes per concurrent save under `/srv`. Keep some space free for wake. [Checkpoints](docs/m23.md) are local to one Linux boot and lease. [CPU placement](docs/m41.md) stays off by default.
+Launch requires 768 MiB free under `/srv`. Budget up to 4 GiB per session for overlapping snapshots. Allow 2,128 MiB and 64 free inodes per concurrent save under `/srv`. Keep some space free for wake. [Checkpoints](docs/m23.md) are local to one Linux boot and lease. [CPU placement](docs/m41.md) stays off by default.
 
 ## Security and trust boundaries
 

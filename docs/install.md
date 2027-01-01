@@ -14,7 +14,7 @@ curl -fsSL https://github.com/tamurtariq/pageroost/releases/download/v0.2.0/get-
 
 The installer checks for KVM and systemd, verifies the release archive against a SHA-256 digest embedded in the script, and uses sudo for missing Ubuntu packages and the final doctor check. It installs under your home directory and leaves shell startup files alone. Expect a sudo prompt on a new system. If curl is missing, install it with `sudo apt-get update && sudo apt-get install curl ca-certificates` first.
 
-The Linux archive contains static Rust tools and a prebuilt Linux 6.12.123 guest kernel. The installer downloads the pinned Firecracker v1.19.0 bundle, verifies it and assembles the guest filesystem using local GCC, Make, binutils and C headers. No Rust installation, Linux source download or kernel compilation is required. First use needs network access. On subsequent launches, builds run inside the offline guest.
+The Linux archive contains static Rust tools and a prebuilt Linux 6.12.123 guest kernel. The installer downloads the pinned Firecracker v1.19.0 bundle, verifies it and assembles the guest filesystem using local GCC, Make, binutils and C headers. No Rust installation, Linux source download or kernel compilation is required. Installation and runtime preparation may download dependencies. Guest builds always run offline.
 
 If you already have v0.1.0, v0.1.1, v0.1.2 or v0.1.3, finish old sessions and stop old API servers first. Installation preserves that version's files and switches its managed launcher link after guest setup succeeds. Versions use separate caches but share the same VM slots. An unrelated launcher at `~/.local/bin/pageroost` stops installation.
 
@@ -35,7 +35,7 @@ Expect `PASS vector length` and an empty list on an otherwise idle machine. To u
 
 ## Add runtimes and connect an agent
 
-The installer sets up C. Prepare other [runtime profiles](m20.md#choose-a-runtime) as your normal user when needed. Substitute `cpp` or `shell` for `python` in the following commands to run the matching example. Python uses Ubuntu's standard library. C++ requires matching G++ tools, which setup can download from Ubuntu or you can install with `sudo apt-get install g++`.
+The installer sets up C. Prepare other [runtime profiles](m20.md#choose-a-runtime) as your normal user when needed. For C++ or shell, replace `python` in both the runtime flags and the example directory with `cpp` or `shell`. The session name `py-demo` is arbitrary. Python uses Ubuntu's standard library. C++ requires matching G++ tools, which setup can download from Ubuntu or you can install with `sudo apt-get install g++`.
 
 ```bash
 examples="$HOME/.local/share/pageroost/0.2.0/examples"
@@ -64,6 +64,7 @@ The examples create and destroy their own sessions. Stop the server with Ctrl+C.
 Use this alternative to review the release script or to download the package once for reuse. The checksums are unsigned and served alongside the release. Trust only the official repository. Verify both files before running any code.
 
 ```bash
+cd "$(mktemp -d)" || exit 1
 base=https://github.com/tamurtariq/pageroost/releases/download/v0.2.0
 file=pageroost-0.2.0-linux-x86_64.tar.gz
 curl -fLO "$base/get-pageroost.sh"
@@ -74,12 +75,12 @@ less get-pageroost.sh
 bash get-pageroost.sh --archive "$file"
 ```
 
-Stop on any error or missing `OK`. The [release](https://github.com/tamurtariq/pageroost/releases/tag/v0.2.0) also includes `KVM-RESULTS.txt`. Its CLI digest should match `sha256sum "$HOME/.local/share/pageroost/0.2.0/libexec/pageroost"` after installation. The guest disk is assembled locally and its digest can vary. The local archive option still needs access to Ubuntu repositories if packages are missing and to GitHub for the initial Firecracker download. To manage dependencies manually, install `sudo curl ca-certificates python3 gcc make binutils libc6-dev linux-libc-dev e2fsprogs util-linux diffutils`, verify and extract the Linux archive, then run `bash install.sh` followed by `~/.local/bin/pageroost doctor`.
+Stop on any error or missing `OK`. The [release](https://github.com/tamurtariq/pageroost/releases/tag/v0.2.0) also includes `KVM-RESULTS.txt`. Its CLI digest should match `sha256sum "$HOME/.local/share/pageroost/0.2.0/libexec/pageroost"` after installation. The guest disk is assembled locally and its digest can vary. The local archive option still needs access to Ubuntu repositories if packages are missing and to GitHub for the initial Firecracker download. To manage dependencies manually, run `sudo apt-get update && sudo apt-get install sudo curl ca-certificates python3 gcc make binutils libc6-dev linux-libc-dev e2fsprogs util-linux diffutils`, verify and extract the Linux archive, then run `bash install.sh` followed by `~/.local/bin/pageroost doctor`.
 
 ## Troubleshooting and removal
 
 * Check that `uname -sm` prints `Linux x86_64`, `/dev/kvm` exists, and `systemd-run --help` lists `--expand-environment`. On WSL2, enable nested virtualization and systemd, then restart the distribution. Keep WSL running during sessions. Use Linux storage for your home and cache.
-* Allow at least 2 GiB of free disk for setup and additional space under `/srv` for guests. The host checks for 768 MiB free in `/srv` before launch. Each guest is configured with 2 GiB of RAM and one vCPU. Start with one session.
+* Allow at least 2 GiB of free disk for setup and additional space under `/srv` for guests. The host checks for 768 MiB free in `/srv` before launch. Checkpointing separately requires 2,128 MiB and 64 free inodes per concurrent save. Budget up to 4 GiB per session for overlapping snapshots. Each guest is configured with 2 GiB of RAM and one vCPU. Start with one session.
 * If you cannot find the command, run `~/.local/bin/pageroost doctor` or put `~/.local/bin` on PATH. Doctor checks VM creation, systemd, available slots, the guest image and the VMM.
 
 * The installer refuses unrelated launchers and existing installations with different files. Stop sessions with their original version before switching builds. If setup failed while downloading or building, fix the reported problem and rerun the same installer. Use `pageroost init` to rebuild the installed guest with the original files.
