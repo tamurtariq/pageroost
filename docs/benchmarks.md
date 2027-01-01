@@ -2,6 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
+| [M45](m45.md) | Four concurrent Python file tests, two WSL2 boots | Pre-faulting reduced KVM exits but raised first-test p99 from 1,018 to 1,345 ms against the identical build with it off. Keep it disabled. |
 | [M44](m44.md) · opt-in experiment | Four concurrent Python file tests after restore on WSL2 | Narrow repeat wake reduced observed first-test p99 from 3,202 to 1,398 ms. Parked memory stayed near 112 MiB. The 500 ms target remains open. |
 | [M40](m40.md) · source experiment | Four WSL2 boots, identical binaries, two CPU and two file tests per burst | Neither setting met 500 ms first-test p99. Keep placement off by default. |
 | [M39](m39.md) · source experiment | Four concurrent Python sessions with guest CPU and fault markers | Median last test went from 709 to 560 ms and 591 to 544 ms. The effect of vCPU placement remains inconclusive. |
