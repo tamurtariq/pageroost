@@ -11,6 +11,7 @@ use std::{
     path::Path,
 };
 
+pub(super) const NARROW_PYTHON: bool = cfg!(feature = "narrow-python-wake");
 const PAGE: usize = 4096;
 const MAX_PAGES: usize = 4096;
 const MAX_RANGES: usize = 256;
@@ -135,8 +136,8 @@ impl Hints {
         }
     }
 
-    pub(super) fn learn(path: &Path, pid: u32) -> Self {
-        mapped_pages(path, pid)
+    pub(super) fn learn(path: &Path, pid: u32, sparse: bool) -> Self {
+        mapped_pages(path, pid, sparse)
             .map(|bits| Self::from_residency(&bits))
             .unwrap_or_default()
     }
@@ -145,7 +146,7 @@ impl Hints {
         // The first wake used broad startup advice, so its fault count
         // cannot predict misses with the narrower repeat-wake map.
         if self.spans.is_empty() {
-            *self = Self::learn(path, pid);
+            *self = Self::learn(path, pid, NARROW_PYTHON);
             self.radius_pages = 8;
             return;
         }
@@ -155,7 +156,7 @@ impl Hints {
             .and_then(major_faults);
         self.radius_pages = next_radius(self.radius_pages, faults);
         if matches!(faults, Some(4..)) {
-            let sample = Self::learn(path, pid);
+            let sample = Self::learn(path, pid, NARROW_PYTHON);
             if !sample.spans.is_empty() {
                 self.spans = sample.spans;
             }
@@ -244,13 +245,17 @@ fn overlap(mapping: Range<usize>, extent: &Range<usize>) -> Option<Range<usize>>
 // bit for pages mapped in the supervised child's private RAM file. Match by
 // device and inode because the jailer changes the path. Nothing here is
 // required for restore, including access to the child's procfs entries.
-fn mapped_pages(path: &Path, pid: u32) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let memory = file.metadata().ok()?;
+fn mapped_pages(path: &Path, pid: u32, sparse: bool) -> Option<Vec<u8>> {
+    let (memory, pages) = if sparse {
+        let file = File::open(path).ok()?;
+        (file.metadata().ok()?, data_pages(&file))
+    } else {
+        let all = std::iter::once(0..RAM as usize / PAGE).collect();
+        (path.metadata().ok()?, all)
+    };
     if memory.len() != RAM {
         return None;
     }
-    let pages = data_pages(&file);
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
     let pagemap = File::open(format!("/proc/{pid}/pagemap")).ok()?;
     let mut bits = vec![0; RAM as usize / PAGE];
@@ -363,15 +368,24 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         std::ptr::write_volatile(ptr.cast::<u8>().add(len - PAGE), 2);
         // Private COW pages in holes are present but have no backing bytes.
         std::ptr::write_volatile(ptr.cast::<u8>().add(gap + PAGE), 3);
-        let hints = Hints::learn(&path, std::process::id());
+        let sparse = Hints::learn(&path, std::process::id(), true);
+        let full = Hints::learn(&path, std::process::id(), false);
         assert_eq!(libc::munmap(ptr, len), 0);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(
-            hints.spans,
+            sparse.spans,
             vec![offset..offset + PAGE, second..second + PAGE]
         );
+        assert_eq!(
+            full.spans,
+            vec![offset..offset + 2 * PAGE, second..second + PAGE]
+        );
     }
-    assert!(Hints::learn(&path, std::process::id()).spans.is_empty());
+    assert!(
+        Hints::learn(&path, std::process::id(), true)
+            .spans
+            .is_empty()
+    );
 }
 
 #[test]

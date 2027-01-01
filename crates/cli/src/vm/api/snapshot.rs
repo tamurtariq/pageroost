@@ -111,9 +111,11 @@ impl Cache {
                 .refresh(&path, pid);
         } else {
             self.hints
-                .get_or_insert_with(|| hints::Hints::learn(&path, pid));
+                .get_or_insert_with(|| hints::Hints::learn(&path, pid, false));
         }
-        if deferred {
+        // For the experiment, let the guest fault in the remaining pages
+        // on demand after the learned wake ranges have been requested.
+        if deferred && !hints::NARROW_PYTHON {
             // The verified session is already available to the client. Keep
             // advice synchronous here so it cannot outlive the supervisor.
             hints::prefetch(&path, true, None);
