@@ -81,31 +81,60 @@ struct Frame {
 }
 
 pub(super) fn bridge(name: &str) -> Result<()> {
-    let (slot, info) = sessions::inspect(name)?;
-    ensure!(
-        !Path::new(slot.base).join("agent.json").try_exists()?,
-        "use --agent and --generation for leased sessions"
-    );
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
+    let mut session = None;
     while !input.fill_buf()?.is_empty() {
-        let Frame {
-            generation,
-            request,
-        } = receive(&mut input)?;
-        ensure!(
-            generation.as_ref().is_none_or(|s| *s == info.boot_id),
-            "stale_generation"
-        );
-        if matches!(request, Workspace::Edit { .. }) {
-            ensure!(generation.is_some(), "missing generation");
+        let mut prepare = || -> Result<_> {
+            let Frame {
+                generation,
+                request,
+            } = receive(&mut input)?;
+            let (slot, info) = match session.take() {
+                Some(s) => s,
+                None => sessions::inspect(name)?,
+            };
+            ensure!(
+                !Path::new(slot.base).join("agent.json").try_exists()?,
+                "use --agent and --generation for leased sessions"
+            );
+            ensure!(
+                generation.as_ref().is_none_or(|s| *s == info.boot_id),
+                "stale_generation"
+            );
+            if matches!(request, Workspace::Edit { .. }) {
+                ensure!(generation.is_some(), "missing generation");
+            }
+            Ok((slot, info, request))
+        };
+        let response = prepare()
+            .map_err(|e| ("not_sent", e))
+            .and_then(|(slot, info, request)| {
+                let result = job(
+                    Path::new(slot.root),
+                    &info.boot_id,
+                    Work::Workspace { request },
+                );
+                session = Some((slot, info));
+                result.map_err(|e| {
+                    let status = if e.is::<crate::transport::BeforeSend>() {
+                        "not_sent"
+                    } else {
+                        "outcome_unknown"
+                    };
+                    (status, e)
+                })
+            });
+        match response {
+            Ok(out) => send(&mut output, &out)?,
+            Err((code, error)) => {
+                send(
+                    &mut output,
+                    &serde_json::json!({"bridge_error":code, "detail":format!("{error:#}")}),
+                )?;
+                break;
+            }
         }
-        let result = job(
-            Path::new(slot.root),
-            &info.boot_id,
-            Work::Workspace { request },
-        )?;
-        send(&mut output, &result)?;
     }
     Ok(())
 }

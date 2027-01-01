@@ -135,6 +135,56 @@ for f in (sys.stdout, sys.stderr):
     assert run(1, "build")["exit"] == 0
     wait(lambda: not call("list"))
     print("PASS admitted slow job finishes across lease expiry and session retires", flush=True)
+    (p / "build.py").write_text(r"""
+import os
+from pathlib import Path
+if not Path('blob').exists():
+    Path('blob').write_bytes(b'\0binary')
+elif not Path('link').is_symlink():
+    Path('input').write_text('supported\n')
+    os.symlink('/work/baseline', 'link')
+    os.mkfifo('pipe')
+    Path('a').touch()
+    os.link('a', 'alias')
+    with open('big', 'wb') as f:
+        f.truncate(16777217)
+    for path in ['a"b', 'a\\b', 'a\u200bb']:
+        Path(path).touch()
+    for n in range(2050):
+        Path('generated-%04d' % n).touch()
+else:
+    Path('input').unlink()
+    os.symlink('blob', 'input')
+""")
+    h = call("create", name="outputs", runtime="python", workspace="project", ttl_s=180)
+    try:
+        clean = command("export", "empty.patch", "--patch")
+        assert clean["reason"] == "unchanged" and not Path("empty.patch").exists()
+        assert run(1, "build")["exit"] == 0
+        binary = command("export", "empty.patch", "--patch")
+        assert binary["status"] == "no_patch" and binary["reason"] == "all_changes_skipped"
+        assert binary["skipped"] == [{"path": "blob", "reason": "binary"}]
+        assert not Path("empty.patch").exists()
+        assert run(2, "build")["exit"] == 0
+        listing = command("files")
+        skipped = {item["path"]:item["reason"] for item in listing["skipped"]}
+        assert skipped["link"] == skipped["pipe"] == "unsupported_type"
+        assert skipped["a"] == skipped["alias"] == "hard_link"
+        assert skipped["big"] == "oversized" and "entry_limit" in skipped.values()
+        for path in ['a"b', 'a\\b', 'a\u200bb']:
+            assert skipped[path] == "invalid_path"
+        assert listing["files"]["input"]["sha256"] == hashlib.sha256(b"supported\n").hexdigest()
+        mixed = command("export", "mixed.patch", "--patch")
+        assert mixed["status"] == "partial"
+        assert mixed["skipped"] == listing["skipped"] + binary["skipped"]
+        sp.run(["git", "apply", "--check", "../mixed.patch"], cwd=p, check=True)
+        assert b"+supported\n" in Path("mixed.patch").read_bytes()
+        assert run(3, "build")["exit"] == 0
+        assert "baseline" in command("export", "bad.patch", "--patch", fail=True)
+        assert not Path("bad.patch").exists()
+        print("PASS no-patch, skipped build outputs, pagination and baseline protection", flush=True)
+    finally:
+        session(h, "destroy")
 
 
 def standalone(root):
@@ -150,6 +200,11 @@ def standalone(root):
 
         listing = bridge(None, dict(op="list", baseline=False, offset=0))
         assert listing["state"] == "ok"
+        attempt = dict(op="edit", path="blocked", id=1, expected="missing", change={"write": "bad"})
+        for generation, detail in (("wrong", "stale_generation"), (None, "missing generation")):
+            assert bridge(generation, attempt) == {"bridge_error": "not_sent", "detail": detail}
+        assert bridge(None, dict(op="list", baseline=False, offset=0))["latest"] == 0
+        print("PASS stale and missing generation explicitly not sent", flush=True)
         reply = bridge(listing["boot_id"], dict(op="edit", path="another", id=1,
                                                expected="missing", change={"write": "ok"}))
         assert reply["state"] == "ok"
@@ -174,7 +229,7 @@ else:
             wait(sock.is_socket)
             sp.run([sys.executable, "-IB", __file__, cli, cache], cwd=root, user=1000,
                    group=1000, extra_groups=[], env=dict(PATH="/usr/bin:/bin", HOME=root),
-                   check=True, timeout=150)
+                   check=True, timeout=240)
         finally:
             api.terminate()
             api.wait(timeout=10)

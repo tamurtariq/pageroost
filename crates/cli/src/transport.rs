@@ -252,8 +252,17 @@ pub fn supervised_job(
         std::thread::sleep(pause);
         connection = bridge(root);
     }
-    let mut stream = connection.context("connect before sending job")?;
+    let mut stream = connection.context(BeforeSend)?;
     dispatch(&mut stream, boot_id, action)
+}
+
+#[derive(Debug)]
+pub(crate) struct BeforeSend;
+
+impl std::fmt::Display for BeforeSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("before sending job")
+    }
 }
 
 fn dispatch(
@@ -262,7 +271,10 @@ fn dispatch(
     action: pr_protocol::Action,
 ) -> Result<pr_protocol::Outcome> {
     let expected = match action {
-        pr_protocol::Action::Exec { id, .. } => Some(id),
+        pr_protocol::Action::Exec { id, .. }
+        | pr_protocol::Action::Workspace {
+            request: pr_protocol::Workspace::Edit { id, .. },
+        } => Some(id),
         _ => None,
     };
     let budget = match action {
@@ -271,7 +283,9 @@ fn dispatch(
         }
         _ => 10_000,
     };
-    stream.set_read_timeout(Some(Duration::from_millis(u64::from(budget) + 3000)))?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(u64::from(budget) + 3000)))
+        .context(BeforeSend)?;
     let mut frame = Vec::new();
     send(
         &mut frame,
@@ -280,7 +294,8 @@ fn dispatch(
             boot_id: boot_id.into(),
             action,
         },
-    )?;
+    )
+    .context(BeforeSend)?;
     stream.write_all(&frame).context("sending guest request")?;
     let out: pr_protocol::Outcome = receive(stream).context("receiving guest result")?;
     ensure!(out.boot_id == boot_id, "wrong guest generation");

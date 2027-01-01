@@ -40,6 +40,7 @@ class Client:
         self.generation = target["generation"]
         self.bridge = bridge
         self.latest = None
+        self.skipped = []
 
     def request(self, op, **fields):
         request = dict(op=op, **fields)
@@ -63,6 +64,10 @@ class Client:
             self.bridge.stdin.write(frame(dict(generation=self.generation, request=request)))
             self.bridge.stdin.flush()
             out = receive(self.bridge.stdout)
+            if "bridge_error" in out:
+                raise ValueError(f"{out['bridge_error']}: {out['detail']}")
+        if op == "edit":
+            require(out["id"] == fields["id"], "outcome_unknown: wrong edit response ID")
         require(out["state"] == "ok", out["stderr"] or out["state"])
         if self.generation is None:
             self.generation = out["boot_id"]
@@ -74,13 +79,27 @@ class Client:
 
     def inventory(self, baseline=False):
         rows = {}
+        offset = 0
         while True:
-            page = json.loads(self.request("list", baseline=baseline, offset=len(rows)))
+            page = json.loads(self.request("list", baseline=baseline, offset=offset))
+            require(isinstance(page, list), "invalid inventory page")
             if not page:
                 return rows
-            require(len(page) + len(rows) <= 2048, "too many entries")
-            for name, size, executable, digest in page:
-                validate(name)
+            offset += len(page)
+            require(offset <= (2048 if baseline else 8192), "too many entries")
+            for row in page:
+                if isinstance(row, dict):
+                    require(not baseline and isinstance(row.get("path"), str)
+                            and isinstance(row.get("reason"), str), "invalid skipped entry")
+                    self.skipped.append(row)
+                    continue
+                name, size, executable, digest = row
+                try:
+                    validate(name)
+                except ValueError:
+                    require(not baseline, "unsafe baseline path")
+                    self.skipped.append(dict(path=name, reason="invalid_path"))
+                    continue
                 require(name not in rows and 0 <= size <= MAX_FILE, "invalid inventory")
                 rows[name] = dict(size=size, executable=executable, sha256=digest)
 
@@ -152,6 +171,11 @@ def mode(row):
 
 def patch(client):
     old, new = client.inventory(True), client.inventory()
+    excluded = {item["path"] for item in client.skipped}
+    for path in old:
+        parts = path.split("/")
+        require(all("/".join(parts[:i]) not in excluded for i in range(1, len(parts)+1)),
+                "skipped entry affects baseline")
     output = bytearray()
 
     def emit(data):
@@ -165,7 +189,7 @@ def patch(client):
             continue
         sources = []
         for meta, baseline in ((before, True), (after, False)):
-            data = client.read(path, baseline) if meta else b""
+            data = client.read(path, baseline) if meta and meta["size"] else b""
             if meta:
                 require(hashlib.sha256(data).hexdigest() == meta["sha256"], "file changed")
             sources.append(data)
@@ -175,6 +199,7 @@ def patch(client):
                 if b"\0" in data:
                     raise ValueError()
         except ValueError:
+            client.skipped.append(dict(path=path, reason="binary"))
             print(f"Skipped binary {path!r}, use --file for artifacts", file=sys.stderr)
             continue
         # Full-file hunks avoid invoking Git or interpreting .gitattributes.
@@ -203,7 +228,7 @@ def patch(client):
 
 def run(args, client):
     if args["op"] == "files":
-        return {"files": client.inventory()}
+        return {"files": client.inventory(), "skipped": client.skipped}
     if args["op"] == "edit_file":
         validate(args["path"])
         require(client.generation and args["id"] > 0, "edit requires --generation and a positive --id")
@@ -214,11 +239,16 @@ def run(args, client):
     require(args["op"] == "export", "unknown operation")
     if args["patch"]:
         data = patch(client)
+        if not data:
+            reason = "all_changes_skipped" if client.skipped else "unchanged"
+            print(f"No patch written ({reason})", file=sys.stderr)
+            return dict(status="no_patch", reason=reason, bytes=0, skipped=client.skipped)
     else:
         validate(args["file"])
         data = client.read(args["file"])
     publish(args["dest"], data)
-    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                status="partial" if client.skipped else "written", skipped=client.skipped)
 
 
 def main(binary, args):

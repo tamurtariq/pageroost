@@ -13,6 +13,9 @@ import files
 
 
 class Tree:
+    def __init__(self):
+        self.skipped = []
+
     trees = ({"two words": b"new", "a/b": b"line\n", "empty": b"", "binary": b"\0"},
              {"two words": b"old\n", "deleted": b"gone", "a/b": b"x"})
 
@@ -39,6 +42,7 @@ class Files(unittest.TestCase):
         with patch("sys.stderr", new_callable=io.StringIO) as warnings:
             result = files.patch(tree)
         self.assertIn("Skipped binary", warnings.getvalue())
+        self.assertEqual(tree.skipped, [{"path": "binary", "reason": "binary"}])
         subprocess.run(["git", "apply", "-"], input=result, cwd=self.root, check=True)
         self.assertFalse((self.root / "deleted").exists())
         self.assertFalse((self.root / "binary").exists())
@@ -46,6 +50,43 @@ class Files(unittest.TestCase):
         for path, data in tree.trees[0].items():
             if path != "binary":
                 self.assertEqual((self.root / path).read_bytes(), data)
+
+    def test_no_patch_never_publishes(self):
+        dest = self.root / "changes"
+        for new, reason in (({}, "unchanged"), ({"out": b"\xff"}, "all_changes_skipped")):
+            tree = Tree()
+            tree.trees = (new, {})
+            with patch("sys.stderr", new_callable=io.StringIO):
+                result = files.run(dict(op="export", dest=str(dest), patch=True), tree)
+            self.assertEqual(result["status"], "no_patch")
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(len(result["skipped"]), len(new))
+            self.assertFalse(dest.exists())
+
+    def test_skipped_original_or_parent_is_never_a_deletion(self):
+        for name in ("a", "a/b"):
+            tree = Tree()
+            tree.trees = ({}, {"a/b": b"keep"})
+            tree.skipped = [dict(path=name, reason="unsupported_type")]
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                files.patch(tree)
+
+    def test_skips_advance_page_cursor(self):
+        client = files.Client(dict(name="dev", generation="g"))
+        pages = ['[{"path":"x","reason":"hard_link"}]', '[["a",0,false,"sha"]]', '[]']
+        with patch.object(client, "request", side_effect=pages) as request:
+            self.assertEqual(list(client.inventory()), ["a"])
+            self.assertEqual([c.kwargs["offset"] for c in request.call_args_list], [0, 1, 2])
+            self.assertEqual(client.skipped, [dict(path="x", reason="hard_link")])
+
+    def test_bridge_dispositions(self):
+        for code in ("not_sent", "outcome_unknown"):
+            class Bridge:
+                stdin = io.BytesIO()
+                stdout = io.BytesIO(files.frame(dict(bridge_error=code, detail="failure")))
+            client = files.Client(dict(name="dev", generation="g"), Bridge())
+            with self.assertRaisesRegex(ValueError, code + ": failure"):
+                client.request("edit", id=1)
 
     def test_publication(self):
         dest = self.root / "result"

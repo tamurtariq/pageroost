@@ -68,42 +68,90 @@ fn digest(mut f: File) -> io::Result<String> {
     io::copy(&mut f, &mut h)?;
     Ok(format!("{:x}", h.finalize()))
 }
-fn names(root: &Path, dir: &Path, files: &mut Vec<String>, budget: &mut usize) -> io::Result<()> {
+// Never descend into a link. Inventory the entire bounded tree before
+// returning any rows: a truncated walk could fabricate baseline deletions.
+const MAX_SCAN: usize = 8192;
+const MAX_FILES: usize = 2048;
+struct Entry {
+    path: PathBuf,
+    reason: Option<&'static str>,
+}
+
+fn names(root: &Path, dir: &Path, files: &mut Vec<Entry>, budget: &mut usize) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
-        check(*budget > 0, "workspace entry limit")?;
+        check(
+            *budget > 0,
+            "workspace scan limit (8192), clean generated files",
+        )?;
         *budget -= 1;
-        let item = item?;
-        let path = item.path();
-        let name = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_str()
-            .ok_or_else(|| io::Error::other("invalid UTF-8 path"))?;
-        validate(name)?;
-        if item.file_type()?.is_dir() {
+        let path = item?.path();
+        let relative = path.strip_prefix(root).unwrap();
+        let meta = path.symlink_metadata()?;
+        let reason = if relative.to_str().is_none_or(|name| validate(name).is_err()) {
+            Some("invalid_path")
+        } else if meta.is_dir() {
             names(root, &path, files, budget)?;
+            continue;
+        } else if !meta.is_file() {
+            Some("unsupported_type")
+        } else if meta.nlink() != 1 {
+            Some("hard_link")
+        } else if meta.len() > LIMIT {
+            Some("oversized")
         } else {
-            check(item.file_type()?.is_file(), "unsupported file type")?;
-            files.push(name.to_owned());
-        }
+            None
+        };
+        files.push(Entry {
+            path: relative.to_owned(),
+            reason,
+        });
     }
     Ok(())
 }
+
 fn list(root: &Path, offset: usize) -> io::Result<String> {
     let mut files = Vec::new();
-    let mut budget = 2048;
+    let mut budget = MAX_SCAN;
     names(root, root, &mut files, &mut budget)?;
-    files.sort();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut rows = Vec::new();
     let mut bytes = 0;
-    for name in files.into_iter().skip(offset) {
-        if bytes > 16000 {
+    for (i, entry) in files.into_iter().enumerate().skip(offset) {
+        let name = entry.path.to_string_lossy();
+        // The immutable baseline contains only regular files and directories.
+        // Never skip an original or a parent of one, even after the soft limit.
+        let original = root == Path::new(BASE)
+            || match Path::new(BASE).join(&entry.path).symlink_metadata() {
+                Ok(_) => true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e),
+            };
+        let row = if let Some(reason) = entry.reason {
+            check(!original, "unsupported entry affects baseline")?;
+            serde_json::json!({"path":name,"reason":reason})
+        } else if i >= MAX_FILES && !original {
+            serde_json::json!({"path":name,"reason":"entry_limit"})
+        } else {
+            let f = regular(&root.join(&entry.path))?
+                .ok_or_else(|| io::Error::other("missing file"))?;
+            let m = f.metadata()?;
+            serde_json::json!([name, m.len(), m.mode() & 0o111 != 0, digest(f)?])
+        };
+        // Account for escaping in the nested stdout string too.
+        let size = serde_json::to_string(&row)?.len() + 1;
+        if bytes + size > 24000 {
+            check(!rows.is_empty(), "inventory row too large")?;
             break;
         }
-        let f = regular(&root.join(&name))?.ok_or_else(|| io::Error::other("missing file"))?;
-        let m = f.metadata()?;
-        bytes += name.len() + 128;
-        rows.push((name, m.len(), m.mode() & 0o111 != 0, digest(f)?));
+        bytes += size;
+        rows.push(row);
     }
     Ok(serde_json::to_string(&rows)?)
 }

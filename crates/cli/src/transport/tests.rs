@@ -57,6 +57,39 @@ fn build(id: u64) -> Action {
 }
 
 #[test]
+fn edit_response_must_match_id_and_never_replay() {
+    run_peer(
+        "edit-id",
+        |listener| {
+            let mut s = accept(listener);
+            let j: Job = receive(&mut s).unwrap();
+            send(
+                &mut s,
+                &Outcome {
+                    boot_id: j.boot_id,
+                    id: 12,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        },
+        |path, _| {
+            let edit = Action::Workspace {
+                request: pr_protocol::Workspace::Edit {
+                    id: 13,
+                    path: "a".into(),
+                    expected: "missing".into(),
+                    change: pr_protocol::Change::Write("abc".into()),
+                },
+            };
+            let e = job(path, "boot", edit).unwrap_err();
+            assert!(!e.is::<BeforeSend>());
+            assert_eq!(e.to_string(), "wrong execution response");
+        },
+    );
+}
+
+#[test]
 fn transient_disconnect_reopens_only_read_only_cli_requests() {
     run_peer(
         "read-disconnect",
