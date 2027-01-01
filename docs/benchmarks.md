@@ -2,6 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
+| [M34](m34.md) · source experiment | Import, build and test 1,024 or 1,920 files via Python API and MCP | On the larger fixture, median time through test fell 2.9% directly and 7.5% with a fresh adapter. |
 | [M30](m30.md) · source experiment | First verified test after eight simultaneous or independent returns | Against a fresh M29 run, pooled first-test p99 fell from 746 to 406 ms and mean memory fell 6%. Independent resume p99 rose from 216 to 228 ms. |
 | [M29](m29.md) · source experiment | Eight simultaneous restores after 12 seconds and independent agent arrivals | Synchronized p99 resume fell from 648 to 288 ms versus M28. Pooled mean memory stayed within 1 MiB. Synchronized first-test p99 rose to 1,064 ms. |
 | [M28](m28.md) · source experiment | Eight sessions, burst and independent arrivals on WSL2 | Compared with M27, shorter delays reduced mean memory 20.6% but increased writes per job 33.2% and p99 resume from 414 to 606 ms. |
