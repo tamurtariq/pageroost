@@ -1,5 +1,7 @@
 # Install PageRoost v0.1.3
 
+For Claude Code, use the [source-build MCP guide](m33.md). The standalone adapter needs M32 workspace support and is distributed separately from the v0.1.3 installer.
+
 This developer preview runs trusted local C, C++, Python and shell projects in Firecracker microVMs. You need one Linux x86-64 development machine with KVM, systemd, cgroup v2 and sudo. Use Ubuntu 24.04 or 26.04 with working virtualization. WSL2 requires nested virtualization. Windows users run these commands **inside Ubuntu**. Other distributions and older systemd releases are unverified.
 
 ## One command

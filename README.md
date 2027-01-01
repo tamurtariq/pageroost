@@ -69,6 +69,10 @@ python3 "$HOME/.local/share/pageroost/0.1.3/examples/agent/checkpoint.py"
 
 Try `adaptive.py` in the same directory to see the optional timing policy. Stop the API with Ctrl+C. Adapt the [standard-library Python client](examples/agent/client.py) to create sessions, renew leases, cancel jobs and handle retries. See the [local API contract](docs/m21.md).
 
+### Connect Claude Code with MCP
+
+Build [PageRoost from source](docs/m32.md) and run the [standalone PageRoost MCP adapter](https://github.com/tamurtariq/pageroost-mcp). It lets an agent edit the guest copy, run tests, reconnect after a checkpoint and return a patch for review. The adapter runs as your normal Linux user and adds nothing to the guest. Use the [Linux or Windows with WSL2 configs](https://github.com/tamurtariq/pageroost-mcp/tree/main/examples/mcp). The v0.1.3 download predates this workflow.
+
 ## Security and trust boundaries
 
 For suspected vulnerabilities, follow the [security policy](SECURITY.md) and [report privately](https://github.com/tamurtariq/pageroost/security/advisories/new).
@@ -111,6 +115,6 @@ Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remo
 
 ## Contributing
 
-Building from source? Try the [M32 workspace round trip](docs/m32.md) to edit guest files, run longer tests and bring back a patch or a selected artifact. The v0.1.3 download still has one-way import. MCP remains in the [v0.2 plan](docs/v0.2-plan.md).
+See the [M32 workspace round trip](docs/m32.md), [M33 Claude Code test](docs/m33.md) and [v0.2 plan](docs/v0.2-plan.md).
 
 Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.
