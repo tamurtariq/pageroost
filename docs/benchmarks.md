@@ -2,6 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
+| [M37](m37.md) · source experiment | Four Python sessions returning together across two WSL2 boots | Median last resume improved on both boots. First-test timing varied and major faults increased. |
 | [M36](m36.md) · source experiment | 104 measured returns per path and 100 paired stats requests | A parked stats request took about 0.7 ms less. Variable launch and load times prevented a reliable conclusion about end-to-end latency. |
 | [M35](m35.md) · source experiment | 26 four-session bursts per client path | Median time until all four tests passed was 637 ms directly and 825 ms in MCP blocks. Memory differed between direct blocks for an unknown reason. |
 | [M34](m34.md) · source experiment | Import, build and test 1,024 or 1,920 files via Python API and MCP | On the larger fixture, median time through test fell 2.9% directly and 7.5% with a fresh adapter. |
