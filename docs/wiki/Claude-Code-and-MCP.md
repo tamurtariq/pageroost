@@ -4,6 +4,8 @@
 
 This exercise gives Claude Code a disposable Python project. You will close the client, let the VM checkpoint, reconnect and bring a reviewed patch back to Linux. The model runs outside the guest. Use only the public fixture. Tool results can reach your model provider.
 
+**Test scope.** We ran Claude Code on Windows with Ubuntu 24.04 under WSL2. Ubuntu 26.04 passed the guest and API checks only. The Claude test started the installed API binary directly with the test account identity. We exercised the `pageroost serve` launcher separately in API tests. The complete interactive launcher sequence below was not tested as one run.
+
 ## 1. Prepare Ubuntu
 
 Complete the [v0.2.0 install and first build](../install.md#one-command). Use an ordinary sudo-enabled Linux user, Git, Python 3.10+ and local ext4. Allow 2,128 MiB and 64 free inodes per concurrent save under /srv, with up to 4 GiB per session for overlapping snapshots. Install and sign in to Claude Code separately on Windows or Linux.
@@ -11,6 +13,8 @@ Complete the [v0.2.0 install and first build](../install.md#one-command). Use an
 Start in Ubuntu. Use fresh paths and stop on any error. If you already have these directories, choose new ones and update the client config too.
 
 ```bash
+(
+set -e
 export PATH="$HOME/.local/bin:$PATH"
 pageroost init --runtime python
 pageroost doctor --runtime python
@@ -25,13 +29,14 @@ cp -r examples/projects/totals "$demo/projects/"
 whoami
 echo "$HOME"
 pageroost serve --workspace-root "$demo/projects"
+)
 ```
 
-Leave this terminal running. The API owns the session across clients. If an old unit blocks creation, follow [slot recovery](WSL2-troubleshooting.md#3-handle-a-slot-that-is-still-shutting-down). The adapter's optional live stress test is separate and can hit this race.
+If setup stops, inspect the first error and any directories already created before retrying. Leave this terminal running when the API starts. The API owns the session across clients. If an old unit blocks creation, follow [slot recovery](WSL2-troubleshooting.md#3-handle-a-slot-that-is-still-shutting-down). The adapter's optional live stress test is separate and can hit this race.
 
 ## 2. Configure the client
 
-Save the current [Windows with WSL2 JSON](https://github.com/tamurtariq/pageroost-mcp/blob/main/examples/mcp/windows-wsl.json) or [Linux JSON](https://github.com/tamurtariq/pageroost-mcp/blob/main/examples/mcp/linux.json) as `my-pageroost.json` in a private, empty client directory outside the project. The older JSON in the pinned checkout expects a source build.
+Save the tested [Windows with WSL2 JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/windows-wsl.json) or [Linux JSON](https://github.com/tamurtariq/pageroost-mcp/blob/b2cefc1381451f838d041927a3fdee0816445cdf/examples/mcp/linux.json) as `my-pageroost.json` in a private, empty client directory outside the project. The older JSON in the pinned checkout expects a source build.
 
 - For PowerShell use the registered distro from `wsl.exe -l -v` after `-d` and the Ubuntu username after `-u`.
 - In either config replace every `/home/developer` with the absolute Linux home printed earlier. JSON does not expand `$HOME`. Check the adapter script path, projects root, exports directory and installed `0.2.0/libexec/pageroost`.
@@ -44,6 +49,8 @@ claude --strict-mcp-config --mcp-config ./my-pageroost.json
 ```
 
 ## 3. Reproduce the bug and stop after the build
+
+If you just destroyed the first-build demo, allow its transient service to unload before creating another session.
 
 > Use only PageRoost MCP tools. Create a Python session labelled demo with ttl_s 900, idle_ms 1000 and snapshot_ms 4000. Read totals.py and test_totals.py. Run test job 1 and report the failures. Fix total to ignore negative values using the original SHA-256 in edit job 2. Change only totals.py. Build job 3 and report the handle. Leave the session alive without exporting or destroying it.
 
