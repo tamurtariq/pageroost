@@ -320,6 +320,9 @@ fn python_advice_respects_memory_and_sparse_file_limits() {
     assert_eq!(ranges[1].end, RAM);
     assert!(super::sparse::bounded_extents(&f, RAM, 1).is_err());
     f.set_len(PAGE as u64).unwrap();
+    let fallback = data_pages(&f);
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0], 0..RAM as usize / PAGE);
     assert!(startup_ranges(&f, enough).is_none());
 }
 
@@ -337,16 +340,19 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
     file.set_len(RAM).unwrap();
     let offset = 12 * PAGE;
     file.write_all_at(&[1; PAGE], offset as u64).unwrap();
+    let second = offset + 4 * PAGE;
+    file.write_all_at(&[2; PAGE], second as u64).unwrap();
     file.sync_all().unwrap();
-    // Map an untouched gap before the data page. The pagemap read must
+    // Map two sparse extents with a gap before the first data page. The pagemap read must
     // use the virtual address of the intersection, not the mapping base.
     let gap = 4 * PAGE;
+    let len = gap + second - offset + PAGE;
     // SAFETY: use a mapping in this test's private file. Only touch
     // the mapping after checking mmap succeeded and before unmapping.
     unsafe {
         let ptr = libc::mmap(
             std::ptr::null_mut(),
-            gap + PAGE,
+            len,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE,
             file.as_raw_fd(),
@@ -354,11 +360,16 @@ fn learns_only_present_pages_at_the_correct_file_offset() {
         );
         assert_ne!(ptr, libc::MAP_FAILED);
         std::ptr::write_volatile(ptr.cast::<u8>().add(gap), 1);
+        std::ptr::write_volatile(ptr.cast::<u8>().add(len - PAGE), 2);
+        // Private COW pages in holes are present but have no backing bytes.
+        std::ptr::write_volatile(ptr.cast::<u8>().add(gap + PAGE), 3);
         let hints = Hints::learn(&path, std::process::id());
-        assert_eq!(libc::munmap(ptr, gap + PAGE), 0);
+        assert_eq!(libc::munmap(ptr, len), 0);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(hints.spans.len(), 1);
-        assert_eq!(hints.spans[0], offset..offset + PAGE);
+        assert_eq!(
+            hints.spans,
+            vec![offset..offset + PAGE, second..second + PAGE]
+        );
     }
     assert!(Hints::learn(&path, std::process::id()).spans.is_empty());
 }
