@@ -104,7 +104,6 @@ impl Cache {
     // Sample after admission. Late touches can affect advice, never state.
     pub(super) fn after_wake(&mut self, slot: Slot, pid: u32, python: bool) {
         let path = Path::new(slot.root).join("memory");
-        let deferred = hints::defer_python(python, self.hints.as_ref());
         if python {
             self.hints
                 .get_or_insert_with(Default::default)
@@ -112,11 +111,6 @@ impl Cache {
         } else {
             self.hints
                 .get_or_insert_with(|| hints::Hints::learn(&path, pid));
-        }
-        if deferred {
-            // The verified session is already available to the client. Keep
-            // advice synchronous here so it cannot outlive the supervisor.
-            hints::prefetch(&path, true, None);
         }
     }
     fn verify_tools(&mut self, base: &Path) -> Result<()> {
@@ -284,7 +278,7 @@ fn capture(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     Ok(())
 }
 
-fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
+fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<Option<hints::ReadAhead>> {
     let s = j.slot;
     let root = Path::new(s.root);
     g.admit(&g.lease.generation)?;
@@ -355,6 +349,14 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
     let fallback = permit.is_none();
     drop(permit);
     let loaded = queued.elapsed();
+    // The learned wake ranges already had priority during VMM startup.
+    // Overlap the remaining read-ahead with the vsock identity check.
+    // On any error the local guard joins before rollback touches the jail.
+    let advice = if python && !startup {
+        hints::ReadAhead::start(root.join("memory"))
+    } else {
+        None
+    };
     let deadline = Instant::now() + Duration::from_secs(4);
     let status = loop {
         match job(root, &g.lease.generation, Work::Status) {
@@ -377,12 +379,16 @@ fn load(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         loaded.saturating_sub(wait).as_micros(),
         queued.elapsed().saturating_sub(loaded).as_micros()
     );
-    Ok(())
+    Ok(advice)
 }
 
-pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
+pub(super) fn service(
+    j: &mut Jail,
+    g: &Gate,
+    cache: &mut Cache,
+) -> Result<Option<hints::ReadAhead>> {
     if !g.base.join(REQUEST).try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(data) = &cache.pending {
         // A failed publish can outlive the original request. Recheck every
@@ -393,17 +399,17 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
             Ok(_) => {
                 invalidate(j, g, cache)?;
                 fs::remove_file(g.base.join(REQUEST))?;
-                return Ok(());
+                return Ok(None);
             }
             Err(e) => {
                 eprintln!("Cannot recheck pending rollback: {e:#}");
                 fs::remove_file(g.base.join(REQUEST))?;
-                return Ok(());
+                return Ok(None);
             }
         }
         if !publish_pending(g, cache) {
             fs::remove_file(g.base.join(REQUEST))?;
-            return Ok(());
+            return Ok(None);
         }
     }
     let result = load(j, g, cache);
@@ -437,14 +443,14 @@ pub(super) fn service(j: &mut Jail, g: &Gate, cache: &mut Cache) -> Result<()> {
         }
         fs::remove_file(g.base.join(REQUEST))?;
         eprintln!("Restore failed: {err:#}");
-        return Ok(());
+        return Ok(None);
     }
     cache.undo = None;
     fs::remove_file(g.base.join(REQUEST))?;
     fs::remove_file(g.base.join(COMMIT))?;
     j.lease.sync_all()?;
     fs::remove_file(g.base.join("agent.paused"))?;
-    Ok(())
+    result
 }
 
 fn invalidate(j: &Jail, g: &Gate, cache: &mut Cache) -> Result<()> {

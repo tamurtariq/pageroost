@@ -272,7 +272,8 @@ impl Timer {
             if now()? >= self.until {
                 return Ok(true);
             }
-            super::snapshot::service(jail, &gate, &mut self.cache)?;
+            // Join after releasing the gate so clients need not wait for advice.
+            let _advice = super::snapshot::service(jail, &gate, &mut self.cache)?;
             let python = gate.lease.config.runtime == "python";
             drop(gate);
             if let Some(child) = &jail.child {

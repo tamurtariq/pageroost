@@ -36,6 +36,27 @@ pub(super) fn defer_python(python: bool, learned: Option<&Hints>) -> bool {
     python && learned.is_some_and(|h| !h.spans.is_empty())
 }
 
+// Own the worker for exactly one restore. Never carry a file descriptor,
+// mapping or in-flight read into the next save or a failed restore retry.
+pub(in crate::vm::api) struct ReadAhead(Option<std::thread::JoinHandle<()>>);
+
+impl ReadAhead {
+    pub(super) fn start(path: std::path::PathBuf) -> Option<Self> {
+        std::thread::Builder::new()
+            .spawn(move || prefetch(&path, true, None))
+            .ok()
+            .map(|worker| Self(Some(worker)))
+    }
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 pub(super) fn prefetch(path: &Path, python: bool, learned: Option<&Hints>) {
     if python {
         let start = std::time::Instant::now();
@@ -397,4 +418,16 @@ fn hints_are_bounded_and_skip_cold_holes() {
         Hints::from_residency(&[1, 0].repeat(500)).spans.len(),
         MAX_RANGES
     );
+}
+
+#[test]
+fn dropping_read_ahead_drains_worker_even_on_early_return() {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tx.send(()).unwrap();
+    });
+    drop(ReadAhead(Some(worker)));
+    rx.try_recv().unwrap();
 }
