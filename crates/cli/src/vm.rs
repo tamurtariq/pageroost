@@ -92,12 +92,18 @@ const M45_PIN: Option<&str> = if cfg!(feature = "kvm-prefault") {
 } else {
     None
 };
-const FC: &str = match M45_PIN {
-    Some(pin) => {
-        assert!(valid_pin(pin), "expected 64 lowercase hex digits for M45");
+const COMPACT_PIN: Option<&str> = if cfg!(feature = "compact-vmm") {
+    option_env!("PAGEROOST_COMPACT_FC_SHA256")
+} else {
+    None
+};
+const FC: &str = match (M45_PIN, COMPACT_PIN) {
+    (Some(_), Some(_)) => panic!("choose just one research VMM"),
+    (Some(pin), None) | (None, Some(pin)) => {
+        assert!(valid_pin(pin), "expected 64 lowercase hex digits for VMM");
         pin
     }
-    None => "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a",
+    (None, None) => "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a",
 };
 
 const fn valid_pin(pin: &str) -> bool {

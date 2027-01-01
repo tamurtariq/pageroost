@@ -50,6 +50,11 @@ case "$runtime" in
         fi
         ;;
     python)
+        case "${PAGEROOST_LEAN_PYTHON:-0}" in
+            0) ;;
+            1) touch "$root/etc/pageroost-lean-python" ;;
+            *) echo 'PAGEROOST_LEAN_PYTHON must be 0 or 1' >&2; exit 2 ;;
+        esac
         version=$(/usr/bin/python3 -I -c 'import sys;print("python%d.%d"%sys.version_info[:2])')
         binary "/usr/bin/$version"
         ln -s "$version" "$root/usr/bin/python3"
