@@ -115,6 +115,6 @@ Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remo
 
 ## Contributing
 
-See the [M32 workspace round trip](docs/m32.md), [M33 Claude Code test](docs/m33.md) and [v0.2 plan](docs/v0.2-plan.md).
+See the [M32 workspace round trip](docs/m32.md), [M33 Claude Code test](docs/m33.md) and [v0.2 plan](docs/v0.2-plan.md). The source benchmarks compare [large project imports](docs/m34.md) and [four agents resuming together](docs/m35.md) with and without MCP.
 
 Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.
