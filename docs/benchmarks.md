@@ -2,7 +2,7 @@
 
 | Study | Workload | Main finding |
 | --- | --- | --- |
-| [M36](m36.md) · source experiment | 104 measured returns each with M35 MCP, M36 MCP and the direct API | Observed MCP resume p99 fell from 627 to 571 ms, while median four-test completion increased from 700 to 897 ms. |
+| [M36](m36.md) · source experiment | 104 measured returns per path and 100 paired stats requests | A parked stats request took about 0.7 ms less. Variable launch and load times prevented a reliable conclusion about end-to-end latency. |
 | [M35](m35.md) · source experiment | 26 four-session bursts per client path | Median time until all four tests passed was 637 ms directly and 825 ms in MCP blocks. Memory differed between direct blocks for an unknown reason. |
 | [M34](m34.md) · source experiment | Import, build and test 1,024 or 1,920 files via Python API and MCP | On the larger fixture, median time through test fell 2.9% directly and 7.5% with a fresh adapter. |
 | [M30](m30.md) · source experiment | First verified test after eight simultaneous or independent returns | Against a fresh M29 run, pooled first-test p99 fell from 746 to 406 ms and mean memory fell 6%. Independent resume p99 rose from 216 to 228 ms. |
