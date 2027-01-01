@@ -4,7 +4,7 @@
 
 **Keep a coding agent’s workspace between tool calls and give memory back to the host while it waits.** PageRoost runs trusted builds and tests in a small, offline Linux microVM. Your model, credentials and agent orchestrator stay on the host.
 
-[Quickstart](#60-second-quickstart-after-installation) · [Developer handbook](docs/README.md) | [Wiki](docs/wiki/README.md) · [Claude Code and MCP](docs/m33.md) · [Benchmarks](docs/benchmarks.md) · [Project page](https://tools.foviq.com/open-source/pageroost/)
+[Quickstart](#60-second-quickstart-after-installation) · [Developer handbook](docs/README.md) | [Wiki](docs/wiki/README.md) · [WSL2 help](docs/wiki/WSL2-troubleshooting.md) / [Claude Code and MCP](docs/wiki/Claude-Code-and-MCP.md) · [Benchmarks](docs/benchmarks.md) · [Project page](https://tools.foviq.com/open-source/pageroost/)
 
 Suppose an agent fixes a failing Python test, then waits for a developer to review the change. PageRoost can checkpoint the session and stop Firecracker during the wait. When the agent returns, it can rerun tests against the edited files and export a patch. The original project stays untouched. [Try that workflow with Claude Code](https://github.com/tamurtariq/pageroost-mcp#try-the-failing-test).
 

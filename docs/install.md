@@ -18,6 +18,8 @@ The Linux archive contains static Rust tools and a prebuilt Linux 6.12.123 guest
 
 If you already have v0.1.0, v0.1.1, v0.1.2 or v0.1.3, finish old sessions and stop old API servers first. Installation preserves that version's files and switches its managed launcher link after guest setup succeeds. Versions use separate caches but share the same VM slots. An unrelated launcher at `~/.local/bin/pageroost` stops installation.
 
+For WSL2 see [tested hosts](wiki/Host-requirements.md) and [troubleshooting](wiki/WSL2-troubleshooting.md).
+
 ## First build
 
 ```bash

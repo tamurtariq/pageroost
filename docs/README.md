@@ -4,6 +4,8 @@
 
 PageRoost gives a long-running AI coding agent a private Linux workspace between tool calls. The model runs outside the guest. Use this guide with the **v0.2.0 developer preview** and trusted local projects. Older milestone pages include historical experiments. When commands differ, start with the [installation guide](install.md) for this release.
 
+[Verified hosts](wiki/Host-requirements.md) / [WSL2 diagnostics](wiki/WSL2-troubleshooting.md) / [Claude Code walkthrough](wiki/Claude-Code-and-MCP.md)
+
 ## Choose a first exercise
 
 | Goal | Follow this guide | Check your result |

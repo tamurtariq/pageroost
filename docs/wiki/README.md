@@ -6,7 +6,8 @@ Keep a trusted project in a private Linux microVM while an AI coding agent works
 
 | I want to… | Guide |
 | --- | --- |
-| Check Ubuntu or WSL2 | [Host requirements](Host-requirements.md) |
+| Compare verified hosts | [Compatibility matrix](Host-requirements.md) |
+| Fix KVM, PATH or a busy slot | [WSL2 troubleshooting](WSL2-troubleshooting.md) |
 | Understand what runs on the host and in the guest | [Agent session lifecycle](Agent-session-lifecycle.md) |
 | Give an AI coding agent a workspace | [Claude Code and MCP](Claude-Code-and-MCP.md) |
 | Bring back a patch or binary | [Workspace export](Workspace-export.md) |
