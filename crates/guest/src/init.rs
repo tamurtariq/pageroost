@@ -21,14 +21,33 @@ fn checked(ret: i32) -> io::Result<i32> {
         Ok(ret)
     }
 }
+fn mount_flags(target: &CStr, lean: bool) -> libc::c_ulong {
+    if lean && target == c"/work" {
+        libc::MS_NOSUID | libc::MS_NOATIME
+    } else {
+        libc::MS_NOSUID
+    }
+}
+
+#[test]
+fn noatime_only_on_opted_in_workspace() {
+    assert_eq!(mount_flags(c"/work", false), libc::MS_NOSUID);
+    assert_eq!(mount_flags(c"/run", true), libc::MS_NOSUID);
+    assert_eq!(
+        mount_flags(c"/work", true),
+        libc::MS_NOSUID | libc::MS_NOATIME
+    );
+}
+
 fn mount(src: &CStr, target: &CStr, kind: &CStr) -> io::Result<()> {
+    let lean = std::path::Path::new("/etc/pageroost-lean-python").try_exists()?;
     // SAFETY: live NUL terminated strings and no additional mount data.
     let ret = unsafe {
         libc::mount(
             src.as_ptr(),
             target.as_ptr(),
             kind.as_ptr(),
-            libc::MS_NOSUID,
+            mount_flags(target, lean),
             ptr::null(),
         )
     };

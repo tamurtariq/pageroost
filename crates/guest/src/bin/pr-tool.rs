@@ -1,5 +1,32 @@
 //! Offline coding operations, executed as the unprivileged workload user.
 #[cfg(target_os = "linux")]
+fn python_args(build: bool, lean: bool) -> &'static [&'static str] {
+    match (build, lean) {
+        (true, false) => &["-I", "-m", "compileall", "-q", "."],
+        (true, true) => &["-I", "-S", "-m", "compileall", "-q", "."],
+        (false, false) => &["-m", "unittest", "discover", "-v"],
+        (false, true) => &["-S", "-m", "unittest", "discover", "-v"],
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn lean_python_only_skips_site() {
+    for build in [true, false] {
+        let args = python_args(build, true);
+        assert!(args.contains(&"-S"));
+        assert_eq!(args.contains(&"-I"), build);
+        assert_eq!(
+            args.iter()
+                .copied()
+                .filter(|s| *s != "-S")
+                .collect::<Vec<_>>(),
+            python_args(build, false)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::{env, fs, io, process, thread, time::Duration};
@@ -40,14 +67,21 @@ fn main() -> std::io::Result<()> {
     let run = |program: &str, args: &[&str]| Err(process::Command::new(program).args(args).exec());
     if std::path::Path::new("/work/import").is_dir() {
         let mode = fs::read_to_string("/work/workspace-mode")?;
+        let lean = std::path::Path::new("/etc/pageroost-lean-python").try_exists()?;
         match (op.as_str(), mode.as_str()) {
+            ("Build" | "Test", "make") if lean => {
+                // Environment default only. A project's own Make variable wins.
+                let mut make = process::Command::new("/usr/bin/make");
+                make.env("PYTHON", "python3 -S").arg("-j1");
+                if op == "Test" {
+                    make.arg("test");
+                }
+                return Err(make.exec());
+            }
             ("Build", "make") => return run("/usr/bin/make", &["-j1"]),
             ("Test", "make") => return run("/usr/bin/make", &["-j1", "test"]),
-            ("Build", "python") => {
-                return run("/usr/bin/python3", &["-I", "-m", "compileall", "-q", "."]);
-            }
-            ("Test", "python") => {
-                return run("/usr/bin/python3", &["-m", "unittest", "discover", "-v"]);
+            ("Build" | "Test", "python") => {
+                return run("/usr/bin/python3", python_args(op == "Build", lean));
             }
             ("Build", "plain" | "cpp") => {
                 let cpp = mode == "cpp";
