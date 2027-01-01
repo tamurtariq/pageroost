@@ -115,6 +115,6 @@ Use the [MacBook test plan](docs/macos-e2e.md) for native policy checks and remo
 
 ## Contributing
 
-See the [M32 workspace round trip](docs/m32.md), [M33 Claude Code test](docs/m33.md) and [v0.2 plan](docs/v0.2-plan.md). The source benchmarks compare [large project imports](docs/m34.md), [four agents resuming together](docs/m35.md), [MCP routing overhead](docs/m36.md) and [Python read-ahead across two boots](docs/m37.md).
+See the [M32 workspace round trip](docs/m32.md), [M33 Claude Code test](docs/m33.md) and [v0.2 plan](docs/v0.2-plan.md). The source benchmarks cover [large project imports](docs/m34.md), [four agents resuming together](docs/m35.md), [MCP routing overhead](docs/m36.md), [Python read-ahead](docs/m37.md) and [adaptive prefetch](docs/m38.md).
 
 Start with the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Use the [issue templates](https://github.com/tamurtariq/pageroost/issues/new/choose) for bugs, ideas and performance reports. See [accessibility](ACCESSIBILITY.md) for help reporting a barrier.
